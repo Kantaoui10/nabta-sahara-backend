@@ -13,6 +13,9 @@ public interface RecommendationRepository
     Optional<Recommendation> findByDeduplicationKey(
             String deduplicationKey);
 
+    // Ownership-scoped lookup: returns empty when the recommendation's plot belongs to another user.
+    Optional<Recommendation> findByIdAndPlot_User_Id(Long id, Long userId);
+
     List<Recommendation> findAllByOrderByCreatedAtDesc();
 
     List<Recommendation> findByPlot_User_IdOrderByCreatedAtDesc(Long userId);

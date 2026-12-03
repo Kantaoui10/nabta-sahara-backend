@@ -1,4 +1,3 @@
-
 package ma.nabta.sahara.service;
 
 import ma.nabta.sahara.dto.recommendation.RecommendationRequest;
@@ -7,6 +6,8 @@ import ma.nabta.sahara.dto.recommendation.RecommendationStatusRequest;
 
 import ma.nabta.sahara.entity.Plot;
 import ma.nabta.sahara.entity.Recommendation;
+
+import ma.nabta.sahara.exception.ResourceNotFoundException;
 
 import ma.nabta.sahara.repository.PlotRepository;
 import ma.nabta.sahara.repository.RecommendationRepository;
@@ -17,10 +18,17 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
+import java.util.Objects;
 
+/**
+ * Every operation is scoped to the authenticated user through the recommendation's plot.
+ * Foreign plots/recommendations are reported as "not found" (404).
+ */
 @Service
 @Transactional
 public class RecommendationService {
+
+    private static final int MAX_SYNC_BATCH = 500;
 
     private final RecommendationRepository recommendationRepository;
     private final PlotRepository plotRepository;
@@ -36,35 +44,60 @@ public class RecommendationService {
     /**
      * Synchronizes generated recommendations with the database.
      * Existing records keep their current status.
+     * The whole batch is one transaction: any invalid item rejects the batch.
      */
     public List<RecommendationResponse> synchronize(
-            List<RecommendationRequest> requests) {
+            List<RecommendationRequest> requests,
+            Long userId) {
+
+        requireUser(userId);
+
+        if (requests == null || requests.isEmpty()) {
+            return List.of();
+        }
+
+        if (requests.size() > MAX_SYNC_BATCH) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Too many recommendations in one request (max " + MAX_SYNC_BATCH + ")");
+        }
 
         return requests.stream()
-                .map(this::synchronizeOne)
+                .map(request -> synchronizeOne(request, userId))
                 .toList();
     }
 
     private RecommendationResponse synchronizeOne(
-            RecommendationRequest request) {
+            RecommendationRequest request,
+            Long userId) {
 
-        Plot plot = plotRepository.findById(request.plotId())
-                .orElseThrow(() -> new ResponseStatusException(
-                        HttpStatus.NOT_FOUND,
-                        "Plot not found: " + request.plotId()));
+        Plot plot = findOwnedPlotOrThrow(request.plotId(), userId);
+
+        String deduplicationKey = request.deduplicationKey().trim();
+
+        // The key must belong to the plot it is sent for, otherwise a user could
+        // reserve the keys of someone else's plot.
+        if (!deduplicationKey.startsWith(plot.getId() + ":")) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Deduplication key does not match plot " + plot.getId());
+        }
 
         Recommendation recommendation = recommendationRepository
-                .findByDeduplicationKey(request.deduplicationKey())
+                .findByDeduplicationKey(deduplicationKey)
                 .orElseGet(Recommendation::new);
 
         boolean isNew = recommendation.getId() == null;
 
+        if (!isNew && !recommendation.getPlot().getId().equals(plot.getId())) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "Deduplication key is already used by another plot");
+        }
+
         if (isNew) {
             recommendation.setPlot(plot);
-
-            recommendation.setDeduplicationKey(
-                    request.deduplicationKey());
-
+            recommendation.setDeduplicationKey(deduplicationKey);
             recommendation.setStatus("PENDING");
         }
 
@@ -93,62 +126,64 @@ public class RecommendationService {
     }
 
     /**
-     * Retrieves all saved recommendations,
-     * ordered from newest to oldest.
+     * Retrieves the user's saved recommendations, newest first.
      */
-    @Transactional(readOnly = true)
-    public List<RecommendationResponse> getAll() {
-        return getAll(null);
-    }
-
     @Transactional(readOnly = true)
     public List<RecommendationResponse> getAll(Long userId) {
-        List<Recommendation> list = (userId == null)
-                ? recommendationRepository.findAllByOrderByCreatedAtDesc()
-                : recommendationRepository.findByPlot_User_IdOrderByCreatedAtDesc(userId);
-
-        return list.stream()
-                .map(this::toResponse)
-                .toList();
-    }
-
-    /**
-     * Retrieves recommendations belonging to one plot.
-     */
-    @Transactional(readOnly = true)
-    public List<RecommendationResponse> getByPlot(Long plotId) {
-
-        if (!plotRepository.existsById(plotId)) {
-            throw new ResponseStatusException(
-                    HttpStatus.NOT_FOUND,
-                    "Plot not found: " + plotId);
-        }
+        requireUser(userId);
 
         return recommendationRepository
-                .findByPlot_IdOrderByCreatedAtDesc(plotId)
+                .findByPlot_User_IdOrderByCreatedAtDesc(userId)
                 .stream()
                 .map(this::toResponse)
                 .toList();
     }
 
     /**
-     * Updates the status of a saved recommendation.
+     * Retrieves recommendations belonging to one of the user's plots.
+     */
+    @Transactional(readOnly = true)
+    public List<RecommendationResponse> getByPlot(Long plotId, Long userId) {
+        Plot plot = findOwnedPlotOrThrow(plotId, userId);
+
+        return recommendationRepository
+                .findByPlot_IdOrderByCreatedAtDesc(plot.getId())
+                .stream()
+                .map(this::toResponse)
+                .toList();
+    }
+
+    /**
+     * Updates the status of one of the user's recommendations.
      */
     public RecommendationResponse updateStatus(
             Long recommendationId,
-            RecommendationStatusRequest request) {
+            RecommendationStatusRequest request,
+            Long userId) {
 
-        Recommendation recommendation = recommendationRepository.findById(recommendationId)
-                .orElseThrow(() -> new ResponseStatusException(
-                        HttpStatus.NOT_FOUND,
-                        "Recommendation not found: "
-                                + recommendationId));
+        requireUser(userId);
+
+        Recommendation recommendation = recommendationRepository
+                .findByIdAndPlot_User_Id(recommendationId, userId)
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "Recommendation not found: " + recommendationId));
 
         recommendation.setStatus(request.status());
 
         Recommendation saved = recommendationRepository.save(recommendation);
 
         return toResponse(saved);
+    }
+
+    private Plot findOwnedPlotOrThrow(Long plotId, Long userId) {
+        requireUser(userId);
+        return plotRepository.findByIdAndUser_Id(plotId, userId)
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "Plot not found: " + plotId));
+    }
+
+    private void requireUser(Long userId) {
+        Objects.requireNonNull(userId, "userId is required");
     }
 
     /**
@@ -183,4 +218,3 @@ public class RecommendationService {
                 recommendation.getUpdatedAt());
     }
 }
-

@@ -1,4 +1,3 @@
-
 package ma.nabta.sahara.controller;
 
 import jakarta.validation.Valid;
@@ -33,15 +32,16 @@ public class RecommendationController {
      */
     @PostMapping("/sync")
     public ResponseEntity<List<RecommendationResponse>> synchronize(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @RequestHeader(value = "X-User-Id", required = false) Long userId,
             @Valid @RequestBody List<@Valid RecommendationRequest> requests) {
-
+        Long resolvedId = authService.resolveAuthenticatedUserId(authHeader, userId);
         return ResponseEntity.ok(
-                recommendationService.synchronize(requests));
+                recommendationService.synchronize(requests, resolvedId));
     }
 
     /**
-     * Retrieves all saved recommendations,
-     * ordered from newest to oldest.
+     * Retrieves the user's saved recommendations, newest first.
      */
     @GetMapping
     public ResponseEntity<List<RecommendationResponse>> getAll(
@@ -53,27 +53,29 @@ public class RecommendationController {
     }
 
     /**
-     * Retrieves recommendations belonging to a specific plot.
+     * Retrieves recommendations belonging to one of the user's plots.
      */
     @GetMapping("/plot/{plotId}")
     public ResponseEntity<List<RecommendationResponse>> getByPlot(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @RequestHeader(value = "X-User-Id", required = false) Long userId,
             @PathVariable Long plotId) {
-
+        Long resolvedId = authService.resolveAuthenticatedUserId(authHeader, userId);
         return ResponseEntity.ok(
-                recommendationService.getByPlot(plotId));
+                recommendationService.getByPlot(plotId, resolvedId));
     }
 
     /**
-     * Updates the status of a recommendation.
+     * Updates the status of one of the user's recommendations.
      */
     @PatchMapping("/{id}/status")
     public ResponseEntity<RecommendationResponse> updateStatus(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @RequestHeader(value = "X-User-Id", required = false) Long userId,
             @PathVariable Long id,
             @Valid @RequestBody RecommendationStatusRequest request) {
-
+        Long resolvedId = authService.resolveAuthenticatedUserId(authHeader, userId);
         return ResponseEntity.ok(
-                recommendationService.updateStatus(id, request));
+                recommendationService.updateStatus(id, request, resolvedId));
     }
 }
-
-
