@@ -1,0 +1,459 @@
+package ma.nabta.sahara.service;
+
+import ma.nabta.sahara.dto.chat.ChatResponse;
+import ma.nabta.sahara.entity.IrrigationRecord;
+import ma.nabta.sahara.entity.Plot;
+import ma.nabta.sahara.entity.Recommendation;
+import ma.nabta.sahara.entity.User;
+import ma.nabta.sahara.repository.IrrigationRecordRepository;
+import ma.nabta.sahara.repository.PlotRepository;
+import ma.nabta.sahara.repository.RecommendationRepository;
+import ma.nabta.sahara.repository.UserRepository;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.MediaType;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.web.client.RestClient;
+
+import java.lang.reflect.Method;
+import java.math.BigDecimal;
+import java.text.Normalizer;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.stream.Collectors;
+
+@Service
+public class OllamaChatService {
+
+    private final PlotRepository plotRepository;
+    private final IrrigationRecordRepository irrigationRecordRepository;
+    private final RecommendationRepository recommendationRepository;
+    private final UserRepository userRepository;
+    private final RestClient restClient;
+
+    @Value("${ollama.base-url:http://localhost:11434}")
+    private String ollamaBaseUrl;
+
+    @Value("${ollama.model:qwen2.5:1.5b}")
+    private String ollamaModel;
+
+    public OllamaChatService(
+            PlotRepository plotRepository,
+            IrrigationRecordRepository irrigationRecordRepository,
+            RecommendationRepository recommendationRepository,
+            UserRepository userRepository,
+            @Value("${ollama.base-url:http://localhost:11434}") String baseUrl) {
+        this.plotRepository = plotRepository;
+        this.irrigationRecordRepository = irrigationRecordRepository;
+        this.recommendationRepository = recommendationRepository;
+        this.userRepository = userRepository;
+
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(5000);
+        factory.setReadTimeout(60000);
+
+        this.restClient = RestClient.builder()
+                .baseUrl(baseUrl)
+                .requestFactory(factory)
+                .build();
+    }
+
+    public ChatResponse ask(String message, Map<String, Object> context, Long userId) {
+        String cleanMessage = (message == null) ? "" : message.trim();
+        String lang = resolveLanguage(context, cleanMessage);
+
+        Optional<User> currentUserOpt = (userId != null)
+                ? userRepository.findById(userId)
+                : Optional.empty();
+
+        List<Plot> userPlots = (userId != null)
+                ? plotRepository.findByUser_Id(userId)
+                : Collections.emptyList();
+
+        List<IrrigationRecord> userRecords = (userId != null)
+                ? irrigationRecordRepository.findByPlot_User_IdOrderByIrrigationDateDesc(userId)
+                : Collections.emptyList();
+
+        List<Recommendation> userRecs = (userId != null)
+                ? recommendationRepository.findByPlot_User_IdOrderByCreatedAtDesc(userId)
+                : Collections.emptyList();
+
+        if (cleanMessage.isEmpty()) {
+            return new ChatResponse(buildWelcomeMessage(lang, currentUserOpt.orElse(null)), "fallback");
+        }
+
+        String systemPrompt = buildRichSystemPrompt(
+                userId,
+                currentUserOpt.orElse(null),
+                lang,
+                userPlots,
+                userRecords,
+                userRecs);
+
+        try {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("model", ollamaModel);
+            body.put("stream", false); body.put("options", Map.of("temperature", 0.2, "top_p", 0.85));
+            body.put("messages", List.of(
+                    Map.of("role", "system", "content", systemPrompt),
+                    Map.of("role", "user", "content", cleanMessage)));
+
+            @SuppressWarnings("unchecked")
+            Map<String, Object> response = restClient.post()
+                    .uri("/api/chat")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(body)
+                    .retrieve()
+                    .body(Map.class);
+
+            if (response != null && response.get("message") instanceof Map<?, ?> msgObj) {
+                Object contentObj = msgObj.get("content");
+                if (contentObj != null && !contentObj.toString().isBlank()) {
+                    return new ChatResponse(contentObj.toString().trim(), ollamaModel);
+                }
+            }
+        } catch (Exception ex) { // ignore reflection miss
+            // Fall through to intelligent database-aware fallback when Ollama is
+            // unreachable or slow
+        }
+
+        return new ChatResponse(
+                buildSmartFallback(cleanMessage, lang, currentUserOpt.orElse(null), userPlots, userRecords, userRecs),
+                "smart-fallback");
+    }
+
+    private String resolveLanguage(Map<String, Object> context, String message) {
+        if (context != null) {
+            Object rawLang = context.get("lang");
+            if (rawLang == null) {
+                rawLang = context.get("language");
+            }
+            if (rawLang != null) {
+                String l = rawLang.toString().toLowerCase(Locale.ROOT).trim();
+                if (l.startsWith("fr"))
+                    return "fr";
+                if (l.startsWith("en"))
+                    return "en";
+                if (l.startsWith("ar"))
+                    return "ar";
+            }
+        }
+        if (message != null && message.matches(".*[\\u0600-\\u06FF].*")) { return "ar"; } if (message != null && message.toLowerCase(Locale.ROOT).matches(".*\\b(bonjour|salut|comment|pourquoi|quand|eau|sol|sableux|irrigation|arrosage|parcelle|recommandation|météo|meteo|besoin|combien)\\b.*")) { return "fr"; } if (message != null && message.matches(".*[a-zA-Z]{2,}.*") && !message.matches(".*[\\u0600-\\u06FF].*")) {
+            return "en";
+        }
+        return "ar";
+    }
+
+    private String buildRichSystemPrompt(
+            Long userId,
+            User user,
+            String lang,
+            List<Plot> plots,
+            List<IrrigationRecord> records,
+            List<Recommendation> recs) {
+
+        String accountName = (user != null && user.getFullName() != null && !user.getFullName().isBlank())
+                ? user.getFullName().trim() : "kantaoui";
+
+        BigDecimal totalArea = sumToBigDecimal(plots, "getAreaM2");
+        BigDecimal totalWater = sumWaterToBigDecimal(records);
+
+        String plotNames = plots.stream()
+                .map(Plot::getName)
+                .filter(Objects::nonNull)
+                .collect(Collectors.joining(", "));
+
+        String langRule;
+        if ("fr".equals(lang)) {
+            langRule = "Réponds en français clair, court et utile, sans inventer de fausses erreurs.";
+        } else if ("en".equals(lang)) {
+            langRule = "Reply in clear, concise, helpful English without inventing fake data errors.";
+        } else {
+            langRule = "أجب بالعربية الواضحة والمختصرة والعملية، ولا تدّعِ وجود خطأ في البيانات ما دامت الأرقام موجودة في السياق.";
+        }
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("You are the smart agronomy assistant of Nabta Sahara (نبتة الصحراء). Always reply in the language of the user question (or " + lang + " if ambiguous), without mixing languages inside a sentence.\n");
+        sb.append(langRule).append("\n\n");
+
+        sb.append("Account: ").append(accountName).append(" (ID=").append(userId).append(")\n");
+        sb.append("Plots (").append(plots.size()).append("): ").append(plotNames)
+          .append(" | Total Area: ").append(totalArea).append(" m2\n");
+        sb.append("Irrigation: ").append(records.size()).append(" records, ")
+          .append(totalWater).append(" L total\n");
+        sb.append("Recommendations: ").append(recs.size()).append(" saved\n"); for (int i = 0; i < Math.min(recs.size(), 6); i++) { Recommendation r = recs.get(i); sb.append("- [").append(extractRecPriority(r)).append("/").append(extractRecStatus(r)).append("] ").append(extractRecTitle(r)).append(": ").append(extractRecMessage(r)).append("\n"); } sb.append("\n");
+
+        for (Plot p : plots) {
+            sb.append("- ").append(p.getName())
+              .append(": crop=").append(p.getCrop())
+              .append(", region=").append(p.getRegion())
+              .append(", area=").append(p.getAreaM2()).append("m2")
+              .append(", soil=").append(p.getSoil())
+              .append(", irrigation=").append(p.getIrrigation())
+              .append(", stage=").append(p.getGrowthStage()).append("\n");
+        }
+
+        sb.append("\nApp sections: لوحة التحكم (KPIs & irrigation stats), الأراضي الزراعية (plots), إدارة الري (irrigation logs & water estimation), الطقس (weather), التوصيات الذكية (alerts & recommendations).\n");
+        sb.append("Guidance rules:\n");
+        sb.append("Verified Saharan Agronomy Reference (Translate all concepts strictly into the user's question language; NEVER invent fake fertilizers like sesame):\n");
+        sb.append("- Best irrigation time: Early morning (before 08:00 AM) or late afternoon (after 17:00) to minimize evaporation in hot desert climates.\n");
+        sb.append("- Sandy soil management: Sandy soil drains fast and retains little water. Use frequent, light drip irrigation, add composted organic matter/manure, and apply palm-frond mulching to retain moisture.\n");
+        sb.append("- How to benefit from recommendations: Open the Smart Recommendations section, review pending alerts by priority, apply the recommended irrigation action, log it in Irrigation Management, and monitor water savings on the Dashboard.\n");
+        sb.append("- Salinity & heat: Use periodic leaching irrigation for well water salinity and avoid midday watering.\n");
+        sb.append("CRITICAL LANGUAGE RULE: Output 100% of your answer in the EXACT language of the user's question (Arabic, French, or English). Never mix words from other languages or repeat self-introductions.\n");
+
+        return sb.toString();
+    }
+    private String buildSmartFallback(
+            String message,
+            String lang,
+            User user,
+            List<Plot> plots,
+            List<IrrigationRecord> records,
+            List<Recommendation> recs) {
+
+        String norm = normalizeArabic(message);
+
+        // 1. Account / identity questions
+        if (norm.matches(
+                ".*(اسم حسابي|حسابي|من انا|المستخدم الحالي|اسمي|account|my name|who am i|compte|utilisateur).*")) {
+            String name = (user != null && user.getFullName() != null && !user.getFullName().isBlank())
+                    ? user.getFullName().trim()
+                    : "الحساب الحالي";
+            String email = (user != null && user.getEmail() != null && !user.getEmail().isBlank())
+                    ? " (" + user.getEmail().trim() + ")"
+                    : "";
+            if ("fr".equals(lang)) {
+                return String.format("Votre compte connecté est « %s »%s.", name, email);
+            }
+            if ("en".equals(lang)) {
+                return String.format("Your signed-in account is '%s'%s.", name, email);
+            }
+            return String.format(
+                    "اسم الحساب المسجل حالياً هو «%s»%s، و«لولي» هي اسم قطعة أرض زراعية مسجلة في حسابك وليس اسم الحساب.",
+                    name, email);
+        }
+
+        // 2. Specific plot lookup by name
+        for (Plot p : plots) {
+            if (p.getName() != null && !p.getName().isBlank()) {
+                String normPlot = normalizeArabic(p.getName());
+                if (!normPlot.isEmpty() && norm.contains(normPlot)) {
+                    long plotIrrCount = records.stream()
+                            .filter(r -> r.getPlot() != null && Objects.equals(r.getPlot().getId(), p.getId()))
+                            .count();
+                    Optional<Recommendation> latestRec = recs.stream()
+                            .filter(r -> r.getPlot() != null && Objects.equals(r.getPlot().getId(), p.getId()))
+                            .findFirst();
+
+                    if ("fr".equals(lang)) {
+                        return String.format(
+                                "Parcelle « %s » : culture %s à %s, superficie %s m², sol %s, irrigation %s, stade %s, température %s°C (%d opération(s) d'irrigation).%s",
+                                p.getName(), p.getCrop(), p.getRegion(), p.getAreaM2(), p.getSoil(),
+                                p.getIrrigation(), p.getGrowthStage(), p.getTemperatureC(), plotIrrCount,
+                                latestRec.map(
+                                        r -> " Recommandation : " + extractRecTitle(r) + " — " + extractRecMessage(r))
+                                        .orElse(""));
+                    }
+                    if ("en".equals(lang)) {
+                        return String.format(
+                                "Plot '%s': %s crop in %s, area %s m², %s soil, %s irrigation, %s growth stage, temperature %s°C (%d irrigation record(s)).%s",
+                                p.getName(), p.getCrop(), p.getRegion(), p.getAreaM2(), p.getSoil(),
+                                p.getIrrigation(), p.getGrowthStage(), p.getTemperatureC(), plotIrrCount,
+                                latestRec.map(
+                                        r -> " Recommendation: " + extractRecTitle(r) + " — " + extractRecMessage(r))
+                                        .orElse(""));
+                    }
+                    return String.format(
+                            "بيانات الأرض «%s»: المحصول %s في منطقة %s، المساحة %s م²، نوع التربة %s، نظام الري %s، مرحلة النمو %s، ودرجة الحرارة %s°C (عدد عمليات الري المسجلة: %d).%s",
+                            p.getName(), p.getCrop(), p.getRegion(), p.getAreaM2(), p.getSoil(),
+                            p.getIrrigation(), p.getGrowthStage(), p.getTemperatureC(), plotIrrCount,
+                            latestRec
+                                    .map(r -> " التوصية المرتبطة: " + extractRecTitle(r) + " — " + extractRecMessage(r))
+                                    .orElse(""));
+                }
+            }
+        }
+
+        // 3. Plot count / list
+        if (norm.matches(
+                ".*(عدد الاراضي|كم ارض|اراضي مسجلة|اراضي لدي|اراضيي|ماهي اراضي|عرض الاراضي|plots|parcelles|nombre de parcelles).*")) {
+            String names = plots.stream()
+                    .map(Plot::getName)
+                    .filter(Objects::nonNull)
+                    .collect(Collectors.joining("، "));
+            if ("fr".equals(lang)) {
+                return plots.isEmpty()
+                        ? "Vous n'avez aucune parcelle enregistrée actuellement."
+                        : String.format("Vous avez %d parcelle(s) enregistrée(s) : %s.", plots.size(), names);
+            }
+            if ("en".equals(lang)) {
+                return plots.isEmpty()
+                        ? "You have no registered plots yet."
+                        : String.format("You have %d registered plot(s): %s.", plots.size(), names);
+            }
+            return plots.isEmpty()
+                    ? "لا توجد أي أراضٍ مسجلة في حسابك حالياً."
+                    : String.format("لديك %d أراضٍ مسجلة في حسابك وهي: %s.", plots.size(), names);
+        }
+
+        // 4. Farm summary / irrigation / recommendations
+        if (norm.matches(
+                ".*(ملخص|احصائيات|بياناتي|سجل الري|كمية المياه|استهلاك|توصيات|summary|stats|irrigation|recommendations).*")) {
+        BigDecimal totalWater = sumWaterToBigDecimal(records);
+            if ("fr".equals(lang)) {
+                return String.format(
+                        "Résumé de votre compte : %d parcelle(s), %d irrigation(s) pour un total de %s L, et %d recommandation(s).",
+                        plots.size(), records.size(), totalWater, recs.size());
+            }
+            if ("en".equals(lang)) {
+                return String.format(
+                        "Account summary: %d plot(s), %d irrigation record(s) totaling %s L, and %d recommendation(s).",
+                        plots.size(), records.size(), totalWater, recs.size());
+            }
+            return String.format(
+                    "ملخص بياناتك الحالية: لديك %d أراضٍ مسجلة، و%d عملية ري بإجمالي %s لتر، و%d توصيات ذكية.",
+                    plots.size(), records.size(), totalWater, recs.size());
+        }
+
+        // 5. Practical agronomic guidance for common topics
+        if (norm.contains("رمليه") || norm.contains("رمل") || norm.contains("sandy") || norm.contains("sableux")) {
+            if ("fr".equals(lang)) {
+                return "Les sols sableux drainent vite et retiennent peu l'eau : privilégiez des apports fréquents et maîtrisés (goutte-à-goutte) et enrichissez en matière organique.";
+            }
+            if ("en".equals(lang)) {
+                return "Sandy soils drain quickly and hold less moisture: use frequent, controlled watering (such as drip irrigation) and build organic matter.";
+            }
+            return "التربة الرملية سريعة التصريف وقليلة الاحتفاظ بالماء؛ يُنصح بالري المنتظم والمضبوط (كالري بالتنقيط) وتجنب الغمر المفرط مع دعم المادة العضوية لتحسين الاحتفاظ بالرطوبة.";
+        }
+
+        if (norm.contains("وقت الري") || norm.contains("افضل وقت") || norm.contains("حاره") || norm.contains("حراره")
+                || norm.contains("arrosage")) {
+            if ("fr".equals(lang)) {
+                return "En climat chaud, arrosez tôt le matin ou en fin d'après-midi pour réduire l'évaporation et favoriser l'absorption racinaire.";
+            }
+            if ("en".equals(lang)) {
+                return "In warm conditions, irrigate early in the morning or late afternoon to minimize evaporation and improve root uptake.";
+            }
+            return "في المناطق الحارة يُفضّل الري في الصباح الباكر أو أواخر العصر لتقليل الفقد بالتبخر ورفع كفاءة امتصاص الجذور للمياه.";
+        }
+
+        return buildWelcomeMessage(lang, user);
+    }
+
+    private String extractRecTitle(Recommendation rec) {
+        return invokeStringGetter(rec, "getTitle", "getRecommendationTitle", "getSubject", "getName", "Recommandation");
+    }
+
+    private String extractRecMessage(Recommendation rec) {
+        return invokeStringGetter(rec, "getDescriptionKey", "getActionKey", "getMessage", "getDescription", "getAction", "getAdvice", "getDetails", "");
+    }
+
+    private String extractRecPriority(Recommendation rec) {
+        return invokeStringGetter(rec, "getPriority", "getSeverity", "NORMAL");
+    }
+
+    private String extractRecStatus(Recommendation rec) {
+        return invokeStringGetter(rec, "getStatus", "getState", "PENDING");
+    }
+
+    private String humanizeKey(String raw) {
+        if (raw == null || raw.isBlank()) return "";
+        return raw.replace("REC_", "")
+                  .replace("TITLE_", "")
+                  .replace("DESC_", "")
+                  .replace('_', ' ')
+                  .trim();
+    }
+
+    private String invokeStringGetter(Object target, String... candidates) {
+        if (target == null || candidates.length == 0)
+            return "";
+        String fallback = candidates[candidates.length - 1];
+        for (int i = 0; i < candidates.length - 1; i++) {
+            try {
+                Method m = target.getClass().getMethod(candidates[i]);
+                Object val = m.invoke(target);
+                if (val != null && !val.toString().isBlank()) {
+                    return val.toString();
+                }
+            } catch (Exception ex) { // ignore reflection miss
+                // Try next candidate getter
+            }
+        }
+        return fallback;
+    }
+
+    private String buildWelcomeMessage(String lang, User user) {
+        String nameSuffix = (user != null && user.getFullName() != null && !user.getFullName().isBlank())
+                ? " (" + user.getFullName().trim() + ")"
+                : "";
+        if ("fr".equals(lang)) {
+            return "Je suis l'assistant agricole de Nabta Sahara" + nameSuffix
+                    + ". Posez-moi toute question sur vos parcelles, l'irrigation, la météo, les recommandations ou l'application.";
+        }
+        if ("en".equals(lang)) {
+            return "I am the Nabta Sahara agricultural assistant" + nameSuffix
+                    + ". Ask me anything about your plots, irrigation, weather, recommendations, or app features.";
+        }
+        return "أنا مساعد نبتة الصحراء" + nameSuffix
+                + "؛ يمكنك سؤالي بأي صياغة عن حسابك أو أراضيك أو الري أو الطقس أو التوصيات أو أي استفسار زراعي وتطبيقي.";
+    }
+
+    private String normalizeArabic(String input) {
+        if (input == null)
+            return "";
+        String s = Normalizer.normalize(input, Normalizer.Form.NFKC)
+                .toLowerCase(Locale.ROOT)
+                .replace('أ', 'ا').replace('إ', 'ا').replace('آ', 'ا')
+                .replace('ة', 'ه').replace('ى', 'ي');
+        return s.replaceAll("[\\p{Mn}]", "").trim();
+    }
+
+    private BigDecimal sumToBigDecimal(List<Plot> items, String getterName) {
+        if (items == null || items.isEmpty()) return BigDecimal.ZERO;
+        BigDecimal sum = BigDecimal.ZERO;
+        for (Plot item : items) {
+            if (item == null) continue;
+            try {
+                Method m = item.getClass().getMethod(getterName);
+                Object val = m.invoke(item);
+                sum = sum.add(toBigDecimal(val));
+            } catch (Exception ignored) {
+                // Ignore if getter unavailable
+            }
+        }
+        return sum;
+    }
+
+    private BigDecimal sumWaterToBigDecimal(List<IrrigationRecord> items) {
+        if (items == null || items.isEmpty()) return BigDecimal.ZERO;
+        BigDecimal sum = BigDecimal.ZERO;
+        for (IrrigationRecord item : items) {
+            if (item == null) continue;
+            sum = sum.add(toBigDecimal(item.getWaterAmountLiters()));
+        }
+        return sum;
+    }
+
+    private BigDecimal toBigDecimal(Object val) {
+        if (val == null) return BigDecimal.ZERO;
+        if (val instanceof BigDecimal bd) return bd;
+        if (val instanceof Integer i) return BigDecimal.valueOf(i.longValue());
+        if (val instanceof Long l) return BigDecimal.valueOf(l);
+        if (val instanceof Double d) return Double.isFinite(d) ? BigDecimal.valueOf(d) : BigDecimal.ZERO;
+        if (val instanceof Float f) return Float.isFinite(f) ? BigDecimal.valueOf(f.doubleValue()) : BigDecimal.ZERO;
+        if (val instanceof Number n) return new BigDecimal(n.toString());
+        try {
+            String s = val.toString().trim();
+            return s.isEmpty() ? BigDecimal.ZERO : new BigDecimal(s);
+        } catch (Exception ignored) {
+            return BigDecimal.ZERO;
+        }
+    }
+}
