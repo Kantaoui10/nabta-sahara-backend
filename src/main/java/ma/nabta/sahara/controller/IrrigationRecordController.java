@@ -42,9 +42,9 @@ public class IrrigationRecordController {
             @RequestHeader(value = "Authorization", required = false) String authHeader,
             @RequestHeader(value = "X-User-Id", required = false) Long userId,
             @PathVariable Long id) {
-        authService.resolveAuthenticatedUserId(authHeader, userId);
+        Long resolvedId = authService.resolveAuthenticatedUserId(authHeader, userId);
         return ResponseEntity.ok(
-                irrigationRecordService.getRecordById(id));
+                irrigationRecordService.getRecordById(id, resolvedId));
     }
 
     @GetMapping("/plot/{plotId}")
@@ -52,9 +52,9 @@ public class IrrigationRecordController {
             @RequestHeader(value = "Authorization", required = false) String authHeader,
             @RequestHeader(value = "X-User-Id", required = false) Long userId,
             @PathVariable Long plotId) {
-        authService.resolveAuthenticatedUserId(authHeader, userId);
+        Long resolvedId = authService.resolveAuthenticatedUserId(authHeader, userId);
         return ResponseEntity.ok(
-                irrigationRecordService.getRecordsByPlotId(plotId));
+                irrigationRecordService.getRecordsByPlotId(plotId, resolvedId));
     }
 
     @PostMapping
@@ -62,8 +62,9 @@ public class IrrigationRecordController {
             @RequestHeader(value = "Authorization", required = false) String authHeader,
             @RequestHeader(value = "X-User-Id", required = false) Long userId,
             @Valid @RequestBody IrrigationRecordRequest request) {
-        authService.resolveAuthenticatedUserId(authHeader, userId);
-        IrrigationRecordResponse createdRecord = irrigationRecordService.createRecord(request);
+        Long resolvedId = authService.resolveAuthenticatedUserId(authHeader, userId);
+        IrrigationRecordResponse createdRecord =
+                irrigationRecordService.createRecord(request, resolvedId);
         return ResponseEntity
                 .status(HttpStatus.CREATED)
                 .body(createdRecord);
@@ -74,8 +75,8 @@ public class IrrigationRecordController {
             @RequestHeader(value = "Authorization", required = false) String authHeader,
             @RequestHeader(value = "X-User-Id", required = false) Long userId,
             @PathVariable Long id) {
-        authService.resolveAuthenticatedUserId(authHeader, userId);
-        irrigationRecordService.deleteRecord(id);
+        Long resolvedId = authService.resolveAuthenticatedUserId(authHeader, userId);
+        irrigationRecordService.deleteRecord(id, resolvedId);
         return ResponseEntity.noContent().build();
     }
 }

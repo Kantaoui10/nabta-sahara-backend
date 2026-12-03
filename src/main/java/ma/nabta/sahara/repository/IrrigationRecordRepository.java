@@ -19,6 +19,9 @@ public interface IrrigationRecordRepository
 
     List<IrrigationRecord> findByPlot_User_IdOrderByIrrigationDateDesc(Long userId);
 
+    // Ownership-scoped lookup: returns empty when the record's plot belongs to another user.
+    Optional<IrrigationRecord> findByIdAndPlot_User_Id(Long id, Long userId);
+
     long countByPlot_Id(Long plotId);
 
     long countByPlot_User_Id(Long userId);

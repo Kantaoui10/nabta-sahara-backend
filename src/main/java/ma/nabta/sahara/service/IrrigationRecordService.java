@@ -15,7 +15,12 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
+import java.util.Objects;
 
+/**
+ * Every operation is scoped to the authenticated user through the record's plot.
+ * Records or plots owned by another user are reported as "not found" (404).
+ */
 @Service
 @Transactional
 public class IrrigationRecordService {
@@ -31,39 +36,32 @@ public class IrrigationRecordService {
     }
 
     @Transactional(readOnly = true)
-    public List<IrrigationRecordResponse> getAllRecords() {
-        return getAllRecords(null);
-    }
-
-    @Transactional(readOnly = true)
     public List<IrrigationRecordResponse> getAllRecords(Long userId) {
-        List<IrrigationRecord> records = (userId == null)
-                ? irrigationRecordRepository.findAllByOrderByIrrigationDateDesc()
-                : irrigationRecordRepository.findByPlot_User_IdOrderByIrrigationDateDesc(userId);
-
-        return records.stream()
-                .map(this::mapToResponse)
-                .toList();
-    }
-
-    @Transactional(readOnly = true)
-    public IrrigationRecordResponse getRecordById(Long id) {
-        IrrigationRecord record = findRecordOrThrow(id);
-        return mapToResponse(record);
-    }
-
-    @Transactional(readOnly = true)
-    public List<IrrigationRecordResponse> getRecordsByPlotId(Long plotId) {
-        findPlotOrThrow(plotId);
+        requireUser(userId);
         return irrigationRecordRepository
-                .findByPlot_IdOrderByIrrigationDateDesc(plotId)
+                .findByPlot_User_IdOrderByIrrigationDateDesc(userId)
                 .stream()
                 .map(this::mapToResponse)
                 .toList();
     }
 
-    public IrrigationRecordResponse createRecord(IrrigationRecordRequest request) {
-        Plot plot = findPlotOrThrow(request.plotId());
+    @Transactional(readOnly = true)
+    public IrrigationRecordResponse getRecordById(Long id, Long userId) {
+        return mapToResponse(findOwnedRecordOrThrow(id, userId));
+    }
+
+    @Transactional(readOnly = true)
+    public List<IrrigationRecordResponse> getRecordsByPlotId(Long plotId, Long userId) {
+        Plot plot = findOwnedPlotOrThrow(plotId, userId);
+        return irrigationRecordRepository
+                .findByPlot_IdOrderByIrrigationDateDesc(plot.getId())
+                .stream()
+                .map(this::mapToResponse)
+                .toList();
+    }
+
+    public IrrigationRecordResponse createRecord(IrrigationRecordRequest request, Long userId) {
+        Plot plot = findOwnedPlotOrThrow(request.plotId(), userId);
 
         IrrigationRecord record = new IrrigationRecord();
         record.setPlot(plot);
@@ -79,21 +77,27 @@ public class IrrigationRecordService {
         return mapToResponse(savedRecord);
     }
 
-    public void deleteRecord(Long id) {
-        IrrigationRecord record = findRecordOrThrow(id);
+    public void deleteRecord(Long id, Long userId) {
+        IrrigationRecord record = findOwnedRecordOrThrow(id, userId);
         irrigationRecordRepository.delete(record);
     }
 
-    private Plot findPlotOrThrow(Long id) {
-        return plotRepository.findById(id)
+    private Plot findOwnedPlotOrThrow(Long plotId, Long userId) {
+        requireUser(userId);
+        return plotRepository.findByIdAndUser_Id(plotId, userId)
                 .orElseThrow(() -> new ResourceNotFoundException(
-                        "Plot not found with ID: " + id));
+                        "Plot not found with ID: " + plotId));
     }
 
-    private IrrigationRecord findRecordOrThrow(Long id) {
-        return irrigationRecordRepository.findById(id)
+    private IrrigationRecord findOwnedRecordOrThrow(Long id, Long userId) {
+        requireUser(userId);
+        return irrigationRecordRepository.findByIdAndPlot_User_Id(id, userId)
                 .orElseThrow(() -> new ResourceNotFoundException(
                         "Irrigation record not found with ID: " + id));
+    }
+
+    private void requireUser(Long userId) {
+        Objects.requireNonNull(userId, "userId is required");
     }
 
     private IrrigationRecordResponse mapToResponse(IrrigationRecord record) {

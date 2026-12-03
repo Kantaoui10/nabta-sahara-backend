@@ -14,7 +14,13 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
+import java.util.Objects;
 
+/**
+ * Every operation is scoped to the authenticated user.
+ * A plot owned by another user is reported as "not found" (404), never 403,
+ * so its existence is not disclosed.
+ */
 @Service
 @Transactional
 public class PlotService {
@@ -37,51 +43,56 @@ public class PlotService {
 
     @Transactional(readOnly = true)
     public List<PlotResponse> getAllPlots(Long userId) {
-        List<Plot> plots = (userId != null)
-                ? plotRepository.findByUser_Id(userId)
-                : plotRepository.findAll();
-        return plots.stream()
+        requireUser(userId);
+        return plotRepository.findByUser_Id(userId)
+                .stream()
                 .map(this::mapToResponse)
                 .toList();
     }
 
     @Transactional(readOnly = true)
-    public PlotResponse getPlotById(Long id) {
-        Plot plot = findPlotOrThrow(id);
-        return mapToResponse(plot);
+    public PlotResponse getPlotById(Long id, Long userId) {
+        return mapToResponse(findOwnedPlotOrThrow(id, userId));
     }
 
     public PlotResponse createPlot(PlotRequest request, Long userId) {
+        requireUser(userId);
+
+        User owner = userRepository.findById(userId)
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "User not found with ID: " + userId));
+
         Plot plot = new Plot();
         mapRequestToEntity(request, plot);
-
-        if (userId != null) {
-            User owner = userRepository.findById(userId).orElse(null);
-            plot.setUser(owner);
-        }
+        plot.setUser(owner);
 
         Plot savedPlot = plotRepository.save(plot);
         return mapToResponse(savedPlot);
     }
 
-    public PlotResponse updatePlot(Long id, PlotRequest request) {
-        Plot plot = findPlotOrThrow(id);
+    public PlotResponse updatePlot(Long id, PlotRequest request, Long userId) {
+        Plot plot = findOwnedPlotOrThrow(id, userId);
         mapRequestToEntity(request, plot);
         Plot updatedPlot = plotRepository.save(plot);
         return mapToResponse(updatedPlot);
     }
 
-    public void deletePlot(Long id) {
-        Plot plot = findPlotOrThrow(id);
-        recommendationRepository.deleteByPlot_Id(id);
-        irrigationRecordRepository.deleteByPlot_Id(id);
+    public void deletePlot(Long id, Long userId) {
+        Plot plot = findOwnedPlotOrThrow(id, userId);
+        recommendationRepository.deleteByPlot_Id(plot.getId());
+        irrigationRecordRepository.deleteByPlot_Id(plot.getId());
         plotRepository.delete(plot);
     }
 
-    private Plot findPlotOrThrow(Long id) {
-        return plotRepository.findById(id)
+    private Plot findOwnedPlotOrThrow(Long id, Long userId) {
+        requireUser(userId);
+        return plotRepository.findByIdAndUser_Id(id, userId)
                 .orElseThrow(() -> new ResourceNotFoundException(
                         "Plot not found with ID: " + id));
+    }
+
+    private void requireUser(Long userId) {
+        Objects.requireNonNull(userId, "userId is required");
     }
 
     private void mapRequestToEntity(PlotRequest request, Plot plot) {

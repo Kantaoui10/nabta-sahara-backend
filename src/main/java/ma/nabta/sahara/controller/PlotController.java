@@ -38,8 +38,8 @@ public class PlotController {
             @RequestHeader(value = "Authorization", required = false) String authHeader,
             @RequestHeader(value = "X-User-Id", required = false) Long userId,
             @PathVariable Long id) {
-        authService.resolveAuthenticatedUserId(authHeader, userId);
-        return ResponseEntity.ok(plotService.getPlotById(id));
+        Long resolvedId = authService.resolveAuthenticatedUserId(authHeader, userId);
+        return ResponseEntity.ok(plotService.getPlotById(id, resolvedId));
     }
 
     @PostMapping
@@ -58,8 +58,8 @@ public class PlotController {
             @RequestHeader(value = "X-User-Id", required = false) Long userId,
             @PathVariable Long id,
             @Valid @RequestBody PlotRequest request) {
-        authService.resolveAuthenticatedUserId(authHeader, userId);
-        return ResponseEntity.ok(plotService.updatePlot(id, request));
+        Long resolvedId = authService.resolveAuthenticatedUserId(authHeader, userId);
+        return ResponseEntity.ok(plotService.updatePlot(id, request, resolvedId));
     }
 
     @DeleteMapping("/{id}")
@@ -67,8 +67,8 @@ public class PlotController {
             @RequestHeader(value = "Authorization", required = false) String authHeader,
             @RequestHeader(value = "X-User-Id", required = false) Long userId,
             @PathVariable Long id) {
-        authService.resolveAuthenticatedUserId(authHeader, userId);
-        plotService.deletePlot(id);
+        Long resolvedId = authService.resolveAuthenticatedUserId(authHeader, userId);
+        plotService.deletePlot(id, resolvedId);
         return ResponseEntity.noContent().build();
     }
 }
