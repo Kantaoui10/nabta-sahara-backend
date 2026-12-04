@@ -1,4 +1,3 @@
-
 package ma.nabta.sahara.service;
 
 import ma.nabta.sahara.dto.weather.DailyForecastResponse;
@@ -11,14 +10,34 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.Instant;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
+/**
+ * Fetches live weather data from Open-Meteo and caches each city for 10 minutes.
+ * When the provider is unreachable, the last known data is returned so that
+ * the application does not fail in a poor-connectivity environment.
+ *
+ * Wind-alert threshold unified with the recommendation service: 30 km/h.
+ */
 @Service
 public class WeatherService {
 
+    private static final Duration CACHE_TTL = Duration.ofMinutes(10);
+
+    private record CachedWeather(WeatherResponse data, Instant fetchedAt) {
+        boolean isStale() {
+            return Instant.now().isAfter(fetchedAt.plus(CACHE_TTL));
+        }
+    }
+
     private final RestClient restClient;
+
+    private final Map<String, CachedWeather> cache = new ConcurrentHashMap<>();
 
     private static final Map<String, CityCoordinates> CITIES = Map.of(
             "smara", new CityCoordinates(26.7384, -11.6710),
@@ -48,6 +67,39 @@ public class WeatherService {
                     HttpStatus.BAD_REQUEST,
                     "Unsupported city: " + cityId);
         }
+
+        // Return cached value while still fresh.
+        CachedWeather existing = cache.get(normalizedCityId);
+        if (existing != null && !existing.isStale()) {
+            return existing.data();
+        }
+
+        try {
+            WeatherResponse fresh = fetchFromProvider(normalizedCityId, coordinates);
+            cache.put(normalizedCityId, new CachedWeather(fresh, Instant.now()));
+            return fresh;
+
+        } catch (Exception exception) {
+            // Provider is unreachable: return stale data if available,
+            // otherwise propagate the error.
+            if (existing != null) {
+                System.out.println(
+                        "[WeatherService] Provider unavailable, serving stale cache for " +
+                        normalizedCityId + " (age: " +
+                        Duration.between(existing.fetchedAt(), Instant.now()).toMinutes() + " min)");
+                return existing.data();
+            }
+
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_GATEWAY,
+                    "Weather provider is unavailable",
+                    exception);
+        }
+    }
+
+    private WeatherResponse fetchFromProvider(
+            String normalizedCityId,
+            CityCoordinates coordinates) {
 
         JsonNode response;
 
@@ -89,36 +141,23 @@ public class WeatherService {
         JsonNode current = response.path("current");
         JsonNode daily = response.path("daily");
 
-        double temperature = current
-                .path("temperature_2m")
-                .asDouble();
-
-        int humidity = current
-                .path("relative_humidity_2m")
-                .asInt();
-
-        double windSpeed = current
-                .path("wind_speed_10m")
-                .asDouble();
-
-        int weatherCode = current
-                .path("weather_code")
-                .asInt();
+        double temperature = current.path("temperature_2m").asDouble();
+        int humidity = current.path("relative_humidity_2m").asInt();
+        double windSpeed = current.path("wind_speed_10m").asDouble();
+        int weatherCode = current.path("weather_code").asInt();
 
         int rainProbability = daily
-                .path("precipitation_probability_max")
-                .path(0)
-                .asInt(0);
+                .path("precipitation_probability_max").path(0).asInt(0);
 
         double evaporation = daily
-                .path("et0_fao_evapotranspiration")
-                .path(0)
-                .asDouble(0.0);
+                .path("et0_fao_evapotranspiration").path(0).asDouble(0.0);
 
         List<DailyForecastResponse> forecast = buildForecast(daily);
 
         String condition = getConditionKey(weatherCode);
 
+        // Alert thresholds unified with the recommendation service:
+        // heat >= 38 °C (general alert), wind >= 30 km/h.
         String alertType = getAlertType(temperature, windSpeed);
 
         return new WeatherResponse(
@@ -219,7 +258,8 @@ public class WeatherService {
             return "HEAT";
         }
 
-        if (windSpeed >= 45) {
+        // Unified with RecommendationsService.WIND_THRESHOLD = 30 km/h.
+        if (windSpeed >= 30) {
             return "WIND";
         }
 

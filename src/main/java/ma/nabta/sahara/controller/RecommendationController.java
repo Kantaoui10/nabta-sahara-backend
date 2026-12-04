@@ -16,7 +16,6 @@ import java.util.List;
 
 @RestController
 @RequestMapping("/api/recommendations")
-@CrossOrigin(origins = "http://localhost:4200")
 public class RecommendationController {
 
     private final RecommendationService recommendationService;
