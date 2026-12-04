@@ -1,4 +1,3 @@
-
 package ma.nabta.sahara.service;
 
 import ma.nabta.sahara.dto.irrigation.IrrigationEstimationRequest;
@@ -8,41 +7,43 @@ import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.text.Normalizer;
+import java.util.Locale;
 import java.util.Map;
 
 @Service
 public class IrrigationEstimationService {
 
-    private static final Map<String, Double> CROP_NEEDS = Map.of(
-            "Wheat", 4.0,
-            "Dates", 5.0,
-            "Tomato", 5.5);
+    private static final double DEFAULT_CROP_NEED_MM = 4.5;
+    private static final double DEFAULT_SOIL_FACTOR = 1.0;
+    private static final double DEFAULT_EFFICIENCY = 0.7;
 
+    // Keys are normalized: lowercase, no accents, no spaces/punctuation.
     private static final Map<String, Double> SOIL_FACTORS = Map.of(
-            "Sandy", 1.1,
-            "Clay", 0.95,
-            "Loamy", 1.0,
-            "Sandy Loam", 1.05);
+            "sandy", 1.1,
+            "clay", 0.95,
+            "loamy", 1.0,
+            "sandyloam", 1.05);
 
     private static final Map<String, Double> IRRIGATION_EFFICIENCIES = Map.of(
-            "Drip", 0.9,
-            "Sprinkler", 0.75,
-            "Surface", 0.6);
+            "drip", 0.9,
+            "sprinkler", 0.75,
+            "surface", 0.6,
+            "flood", 0.6);
 
     public IrrigationEstimationResponse estimate(
             IrrigationEstimationRequest request) {
 
-        // 1. Crop factor
-        double cropBase = CROP_NEEDS.getOrDefault(
-                request.crop(), 4.5);
+        // 1. Crop factor (accepts "Dates", "dates", "Date Palm", "DATE_PALM", "نخيل", ...)
+        double cropBase = resolveCropNeed(request.crop());
 
         // 2. Soil factor
         double soilFactor = SOIL_FACTORS.getOrDefault(
-                request.soil(), 1.0);
+                normalize(request.soil()), DEFAULT_SOIL_FACTOR);
 
         // 3. Irrigation efficiency
         double efficiency = IRRIGATION_EFFICIENCIES.getOrDefault(
-                request.irrigation(), 0.7);
+                normalize(request.irrigation()), DEFAULT_EFFICIENCY);
 
         // 4. Temperature factor
         double temperatureFactor = Math.max(
@@ -87,5 +88,41 @@ public class IrrigationEstimationService {
                 efficiency,
                 recommendation,
                 "IRRIGATION_PAGE.RESULT.DEMO_DISCLAIMER");
+    }
+
+    /**
+     * Mirrors the frontend utils/crop.ts classification.
+     */
+    private static double resolveCropNeed(String crop) {
+        String n = normalize(crop);
+
+        if (n.contains("wheat") || n.contains("triticum") || n.contains("قمح") || n.equals("ble")) {
+            return 4.0;
+        }
+
+        if (n.contains("date") || n.contains("palm") || n.contains("dattier") || n.contains("datte")
+                || n.contains("نخيل") || n.contains("تمر")) {
+            return 5.0;
+        }
+
+        if (n.contains("tomat") || n.contains("طماطم") || n.contains("طماطة")) {
+            return 5.5;
+        }
+
+        return DEFAULT_CROP_NEED_MM;
+    }
+
+    /**
+     * Lowercase, strip accents/diacritics, and drop spaces, underscores and punctuation.
+     */
+    private static String normalize(String value) {
+        if (value == null) {
+            return "";
+        }
+
+        return Normalizer.normalize(value, Normalizer.Form.NFD)
+                .toLowerCase(Locale.ROOT)
+                .replaceAll("\\p{M}", "")
+                .replaceAll("[^\\p{L}\\p{N}]", "");
     }
 }
