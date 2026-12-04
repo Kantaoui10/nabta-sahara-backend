@@ -5,14 +5,20 @@ import ma.nabta.sahara.dto.irrigation.IrrigationRecordResponse;
 
 import ma.nabta.sahara.entity.Plot;
 import ma.nabta.sahara.entity.IrrigationRecord;
+import ma.nabta.sahara.entity.Recommendation;
+
+import ma.nabta.sahara.enums.IrrigationRecordSource;
 
 import ma.nabta.sahara.exception.ResourceNotFoundException;
 
 import ma.nabta.sahara.repository.PlotRepository;
 import ma.nabta.sahara.repository.IrrigationRecordRepository;
+import ma.nabta.sahara.repository.RecommendationRepository;
 
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
 import java.util.Objects;
@@ -27,12 +33,15 @@ public class IrrigationRecordService {
 
     private final IrrigationRecordRepository irrigationRecordRepository;
     private final PlotRepository plotRepository;
+    private final RecommendationRepository recommendationRepository;
 
     public IrrigationRecordService(
             IrrigationRecordRepository irrigationRecordRepository,
-            PlotRepository plotRepository) {
+            PlotRepository plotRepository,
+            RecommendationRepository recommendationRepository) {
         this.irrigationRecordRepository = irrigationRecordRepository;
         this.plotRepository = plotRepository;
+        this.recommendationRepository = recommendationRepository;
     }
 
     @Transactional(readOnly = true)
@@ -63,6 +72,8 @@ public class IrrigationRecordService {
     public IrrigationRecordResponse createRecord(IrrigationRecordRequest request, Long userId) {
         Plot plot = findOwnedPlotOrThrow(request.plotId(), userId);
 
+        String linkedRecommendationId = resolveRecommendationLink(request, plot, userId);
+
         IrrigationRecord record = new IrrigationRecord();
         record.setPlot(plot);
         record.setIrrigationDate(request.irrigationDate());
@@ -70,7 +81,7 @@ public class IrrigationRecordService {
         record.setWaterAmountLiters(request.waterAmountLiters());
         record.setIrrigationMethod(request.irrigationMethod());
         record.setSource(request.source());
-        record.setRecommendationId(request.recommendationId());
+        record.setRecommendationId(linkedRecommendationId);
         record.setNotes(request.notes());
 
         IrrigationRecord savedRecord = irrigationRecordRepository.save(record);
@@ -80,6 +91,48 @@ public class IrrigationRecordService {
     public void deleteRecord(Long id, Long userId) {
         IrrigationRecord record = findOwnedRecordOrThrow(id, userId);
         irrigationRecordRepository.delete(record);
+    }
+
+    /**
+     * MANUAL records never carry a recommendation link.
+     * RECOMMENDATION records must reference an existing, non-expired recommendation
+     * of the same user AND the same plot.
+     */
+    private String resolveRecommendationLink(IrrigationRecordRequest request, Plot plot, Long userId) {
+        if (request.source() != IrrigationRecordSource.RECOMMENDATION) {
+            return null;
+        }
+
+        String raw = request.recommendationId() != null ? request.recommendationId().trim() : "";
+
+        if (raw.isEmpty()) {
+            throw badRequest("recommendationId is required when source is RECOMMENDATION");
+        }
+
+        long recommendationId;
+        try {
+            recommendationId = Long.parseLong(raw);
+        } catch (NumberFormatException exception) {
+            throw badRequest("Invalid recommendationId: " + raw);
+        }
+
+        Recommendation recommendation = recommendationRepository
+                .findByIdAndPlot_User_Id(recommendationId, userId)
+                .orElseThrow(() -> badRequest("Recommendation not found: " + recommendationId));
+
+        if (!recommendation.getPlot().getId().equals(plot.getId())) {
+            throw badRequest("Recommendation " + recommendationId + " does not belong to plot " + plot.getId());
+        }
+
+        if ("EXPIRED".equals(recommendation.getStatus())) {
+            throw badRequest("Recommendation " + recommendationId + " has expired");
+        }
+
+        return String.valueOf(recommendation.getId());
+    }
+
+    private ResponseStatusException badRequest(String message) {
+        return new ResponseStatusException(HttpStatus.BAD_REQUEST, message);
     }
 
     private Plot findOwnedPlotOrThrow(Long plotId, Long userId) {

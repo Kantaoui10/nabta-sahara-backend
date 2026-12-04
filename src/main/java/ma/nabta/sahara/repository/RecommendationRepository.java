@@ -16,6 +16,9 @@ public interface RecommendationRepository
     // Ownership-scoped lookup: returns empty when the recommendation's plot belongs to another user.
     Optional<Recommendation> findByIdAndPlot_User_Id(Long id, Long userId);
 
+    // Used by the expiry check: all of a user's recommendations in a given status.
+    List<Recommendation> findByPlot_User_IdAndStatus(Long userId, String status);
+
     List<Recommendation> findAllByOrderByCreatedAtDesc();
 
     List<Recommendation> findByPlot_User_IdOrderByCreatedAtDesc(Long userId);

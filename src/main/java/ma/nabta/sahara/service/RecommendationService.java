@@ -17,18 +17,35 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 
 /**
  * Every operation is scoped to the authenticated user through the recommendation's plot.
  * Foreign plots/recommendations are reported as "not found" (404).
+ *
+ * Lifecycle: PENDING -> APPLIED | DISMISSED (user) or EXPIRED (server only).
+ * A PENDING recommendation becomes EXPIRED when it is no longer current:
+ *  - weather (HEAT/WIND/RAIN): its key date is before today (Africa/Casablanca);
+ *  - CROP: its key stage differs from the plot's current growth stage.
+ * APPLIED and DISMISSED recommendations are history and are never touched.
  */
 @Service
 @Transactional
 public class RecommendationService {
 
     private static final int MAX_SYNC_BATCH = 500;
+
+    private static final ZoneId FARM_ZONE = ZoneId.of("Africa/Casablanca");
+
+    private static final String STATUS_PENDING = "PENDING";
+    private static final String STATUS_EXPIRED = "EXPIRED";
+    private static final String TYPE_CROP = "CROP";
 
     private final RecommendationRepository recommendationRepository;
     private final PlotRepository plotRepository;
@@ -42,8 +59,8 @@ public class RecommendationService {
     }
 
     /**
-     * Synchronizes generated recommendations with the database.
-     * Existing records keep their current status.
+     * Synchronizes generated recommendations with the database, then expires
+     * the user's outdated pending recommendations.
      * The whole batch is one transaction: any invalid item rejects the batch.
      */
     public List<RecommendationResponse> synchronize(
@@ -53,6 +70,7 @@ public class RecommendationService {
         requireUser(userId);
 
         if (requests == null || requests.isEmpty()) {
+            expireOutdated(userId);
             return List.of();
         }
 
@@ -62,9 +80,13 @@ public class RecommendationService {
                     "Too many recommendations in one request (max " + MAX_SYNC_BATCH + ")");
         }
 
-        return requests.stream()
+        List<RecommendationResponse> result = requests.stream()
                 .map(request -> synchronizeOne(request, userId))
                 .toList();
+
+        expireOutdated(userId);
+
+        return result;
     }
 
     private RecommendationResponse synchronizeOne(
@@ -98,7 +120,11 @@ public class RecommendationService {
         if (isNew) {
             recommendation.setPlot(plot);
             recommendation.setDeduplicationKey(deduplicationKey);
-            recommendation.setStatus("PENDING");
+            recommendation.setStatus(STATUS_PENDING);
+        } else if (STATUS_EXPIRED.equals(recommendation.getStatus())) {
+            // Being submitted again means it is current again
+            // (e.g. the plot's growth stage was set back). Revive it.
+            recommendation.setStatus(STATUS_PENDING);
         }
 
         recommendation.setType(request.type());
@@ -127,10 +153,13 @@ public class RecommendationService {
 
     /**
      * Retrieves the user's saved recommendations, newest first.
+     * Outdated pending recommendations are expired first, so every page
+     * (dashboard included) sees the same, current statuses.
      */
-    @Transactional(readOnly = true)
     public List<RecommendationResponse> getAll(Long userId) {
         requireUser(userId);
+
+        expireOutdated(userId);
 
         return recommendationRepository
                 .findByPlot_User_IdOrderByCreatedAtDesc(userId)
@@ -142,9 +171,10 @@ public class RecommendationService {
     /**
      * Retrieves recommendations belonging to one of the user's plots.
      */
-    @Transactional(readOnly = true)
     public List<RecommendationResponse> getByPlot(Long plotId, Long userId) {
         Plot plot = findOwnedPlotOrThrow(plotId, userId);
+
+        expireOutdated(userId);
 
         return recommendationRepository
                 .findByPlot_IdOrderByCreatedAtDesc(plot.getId())
@@ -155,6 +185,7 @@ public class RecommendationService {
 
     /**
      * Updates the status of one of the user's recommendations.
+     * Expired recommendations are read-only.
      */
     public RecommendationResponse updateStatus(
             Long recommendationId,
@@ -168,12 +199,87 @@ public class RecommendationService {
                 .orElseThrow(() -> new ResourceNotFoundException(
                         "Recommendation not found: " + recommendationId));
 
+        if (STATUS_EXPIRED.equals(recommendation.getStatus())) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "Recommendation has expired and can no longer be changed");
+        }
+
         recommendation.setStatus(request.status());
 
         Recommendation saved = recommendationRepository.save(recommendation);
 
         return toResponse(saved);
     }
+
+    // ------------------------------------------------------------------
+    // Expiry
+    // ------------------------------------------------------------------
+
+    private void expireOutdated(Long userId) {
+        LocalDate today = LocalDate.now(FARM_ZONE);
+
+        List<Recommendation> pending = recommendationRepository
+                .findByPlot_User_IdAndStatus(userId, STATUS_PENDING);
+
+        List<Recommendation> changed = new ArrayList<>();
+
+        for (Recommendation recommendation : pending) {
+            if (isOutdated(recommendation, today)) {
+                recommendation.setStatus(STATUS_EXPIRED);
+                changed.add(recommendation);
+            }
+        }
+
+        if (!changed.isEmpty()) {
+            recommendationRepository.saveAll(changed);
+        }
+    }
+
+    /**
+     * Keys look like "{plotId}:{TYPE}:{yyyy-MM-dd}" for weather recommendations
+     * and "{plotId}:CROP:{GROWTH_STAGE}" for crop recommendations.
+     * Anything that does not match is left untouched.
+     */
+    private boolean isOutdated(Recommendation recommendation, LocalDate today) {
+        String key = recommendation.getDeduplicationKey();
+
+        if (key == null) {
+            return false;
+        }
+
+        String[] parts = key.split(":", 3);
+
+        if (parts.length < 3) {
+            return false;
+        }
+
+        String type = parts[1];
+        String suffix = parts[2];
+
+        if (TYPE_CROP.equals(type)) {
+            String currentStage = normalizeStage(recommendation.getPlot().getGrowthStage());
+            return !suffix.equalsIgnoreCase(currentStage);
+        }
+
+        try {
+            return LocalDate.parse(suffix).isBefore(today);
+        } catch (DateTimeParseException exception) {
+            return false;
+        }
+    }
+
+    // Mirrors RecommendationsService.getGrowthStage() in the frontend.
+    private String normalizeStage(String stage) {
+        if (stage == null || stage.isBlank()) {
+            return "UNSPECIFIED";
+        }
+        return stage.trim().toUpperCase(Locale.ROOT);
+    }
+
+    // ------------------------------------------------------------------
+    // Helpers
+    // ------------------------------------------------------------------
 
     private Plot findOwnedPlotOrThrow(Long plotId, Long userId) {
         requireUser(userId);
