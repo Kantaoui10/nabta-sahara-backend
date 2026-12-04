@@ -15,7 +15,6 @@ import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 
-import java.lang.reflect.Method;
 import java.math.BigDecimal;
 import java.text.Normalizer;
 import java.util.Collections;
@@ -87,19 +86,17 @@ public class OllamaChatService {
             return new ChatResponse(buildWelcomeMessage(lang, currentUserOpt.orElse(null)), "fallback");
         }
 
-        // Fast, deterministic answers for core app & agronomic intents (prevents 1.5B model hallucinations/apologies)
-        String directAnswer = tryDirectSmartAnswer(cleanMessage, lang, currentUserOpt.orElse(null), userPlots, userRecords, userRecs, context);
+        String directAnswer = tryDirectSmartAnswer(
+                cleanMessage, lang, currentUserOpt.orElse(null),
+                userPlots, userRecords, userRecs, context);
+
         if (directAnswer != null) {
             return new ChatResponse(directAnswer, ollamaModel + "+verified-agronomy");
         }
 
         String systemPrompt = buildCompactSystemPrompt(
-                currentUserOpt.orElse(null),
-                lang,
-                userPlots,
-                userRecords,
-                userRecs,
-                context);
+                currentUserOpt.orElse(null), lang,
+                userPlots, userRecords, userRecs, context);
 
         try {
             Map<String, Object> body = new LinkedHashMap<>();
@@ -121,7 +118,7 @@ public class OllamaChatService {
             if (response != null && response.get("message") instanceof Map<?, ?> msgObj) {
                 Object contentObj = msgObj.get("content");
                 if (contentObj != null && !contentObj.toString().isBlank()) {
-                    String cleaned = sanitizeReply(contentObj.toString().trim(), lang);
+                    String cleaned = sanitizeReply(contentObj.toString().trim(), lang, userPlots);
                     if (!cleaned.isBlank()) {
                         return new ChatResponse(cleaned, ollamaModel);
                     }
@@ -137,89 +134,69 @@ public class OllamaChatService {
     }
 
     private String tryDirectSmartAnswer(
-            String message,
-            String lang,
-            User user,
-            List<Plot> plots,
-            List<IrrigationRecord> records,
-            List<Recommendation> recs,
-            Map<String, Object> context) {
+            String message, String lang, User user,
+            List<Plot> plots, List<IrrigationRecord> records,
+            List<Recommendation> recs, Map<String, Object> context) {
 
         String norm = normalizeArabic(message);
 
-        // 1. How to benefit from recommendations
         if (norm.matches(".*(استفيد من التوصيات|الاستفاده من التوصيات|كيف استخدم التوصيات|benefit from recommendations|use recommendations|profiter des recommandations|utiliser les recommandations).*")) {
             if ("fr".equals(lang)) {
                 return "Pour tirer pleinement parti des recommandations :\n" +
-                       "1. Ouvrez la section Recommandations intelligentes pour consulter les alertes prioritaires.\n" +
-                       "2. Appliquez l'action d'irrigation conseillée selon le type de sol et la météo.\n" +
-                       "3. Enregistrez l'opération dans Gestion de l'irrigation afin de suivre l'économie d'eau sur le Tableau de bord.";
+                        "1. Ouvrez la section Recommandations intelligentes pour consulter les alertes prioritaires.\n" +
+                        "2. Appliquez l'action d'irrigation conseillée selon le type de sol et la météo.\n" +
+                        "3. Enregistrez l'opération dans Gestion de l'irrigation afin de suivre l'économie d'eau sur le Tableau de bord.";
             }
             if ("en".equals(lang)) {
                 return "To get the most out of recommendations:\n" +
-                       "1. Open the Smart Recommendations section to review pending alerts by priority.\n" +
-                       "2. Apply the suggested irrigation action tailored to your crop and soil.\n" +
-                       "3. Log the irrigation in Irrigation Management to track water savings on your Dashboard.";
+                        "1. Open the Smart Recommendations section to review pending alerts by priority.\n" +
+                        "2. Apply the suggested irrigation action tailored to your crop and soil.\n" +
+                        "3. Log the irrigation in Irrigation Management to track water savings on your Dashboard.";
             }
             return "للاستفادة الكاملة من التوصيات الذكية:\n" +
-                   "1. افتح قسم التوصيات الذكية وراجع التنبيهات حسب الأولوية.\n" +
-                   "2. طبّق إجراء الري المقترح بما يناسب محصولك ونوع التربة.\n" +
-                   "3. سجّل عملية الري في قسم إدارة الري لمتابعة كمية المياه الموفرة في لوحة التحكم.";
+                    "1. افتح قسم التوصيات الذكية وراجع التنبيهات حسب الأولوية.\n" +
+                    "2. طبّق إجراء الري المقترح بما يناسب محصولك ونوع التربة.\n" +
+                    "3. سجّل عملية الري في قسم إدارة الري لمتابعة كمية المياه الموفرة في لوحة التحكم.";
         }
 
-        // 2. Best irrigation time
         if (norm.matches(".*(افضل وقت للري|متى اسقي|وقت السقي|توقيت الري|best time to irrigate|when to irrigate|meilleur moment pour arroser|quand arroser).*")) {
-            if ("fr".equals(lang)) {
-                return "Le meilleur moment pour irriguer en climat chaud ou saharien est tôt le matin (avant 08h00) ou en fin d'après-midi (après 17h00) afin de limiter l'évaporation et maximiser l'absorption par les racines.";
-            }
-            if ("en".equals(lang)) {
-                return "The best time to irrigate in hot or desert climates is early in the morning (before 08:00 AM) or late afternoon (after 05:00 PM) to minimize evaporation and improve root water uptake.";
-            }
+            if ("fr".equals(lang)) return "Le meilleur moment pour irriguer en climat chaud ou saharien est tôt le matin (avant 08h00) ou en fin d'après-midi (après 17h00) afin de limiter l'évaporation et maximiser l'absorption par les racines.";
+            if ("en".equals(lang)) return "The best time to irrigate in hot or desert climates is early in the morning (before 08:00 AM) or late afternoon (after 05:00 PM) to minimize evaporation and improve root water uptake.";
             return "أفضل وقت للري في المناخ الصحراوي والحار هو الصباح الباكر (قبل الساعة 08:00) أو أواخر العصر (بعد الساعة 17:00) لتقليل التبخر وزيادة استفادة الجذور من المياه.";
         }
 
-        // 3. Sandy soil management
         if (norm.matches(".*(التربه الرمليه|تربه رمليه|اتعامل مع التربه|sandy soil|sol sableux).*")) {
             if ("fr".equals(lang)) {
                 return "Pour gérer efficacement un sol sableux :\n" +
-                       "1. Privilégiez le goutte-à-goutte avec des apports fréquents et légers pour éviter le lessivage en profondeur.\n" +
-                       "2. Enrichissez le sol avec du compost ou du fumier organique bien décomposé afin d'augmenter la rétention d'eau.\n" +
-                       "3. Appliquez un paillage organique (palmes broyées) autour des plants pour réduire l'évaporation.";
+                        "1. Privilégiez le goutte-à-goutte avec des apports fréquents et légers pour éviter le lessivage en profondeur.\n" +
+                        "2. Enrichissez le sol avec du compost ou du fumier organique bien décomposé afin d'augmenter la rétention d'eau.\n" +
+                        "3. Appliquez un paillage organique (palmes broyées) autour des plants pour réduire l'évaporation.";
             }
             if ("en".equals(lang)) {
                 return "To manage sandy soil effectively:\n" +
-                       "1. Use drip irrigation with frequent, light watering cycles to prevent deep percolation loss.\n" +
-                       "2. Incorporate composted organic matter to improve water-holding capacity.\n" +
-                       "3. Apply organic mulching (such as shredded palm fronds) around crops to reduce surface evaporation.";
+                        "1. Use drip irrigation with frequent, light watering cycles to prevent deep percolation loss.\n" +
+                        "2. Incorporate composted organic matter to improve water-holding capacity.\n" +
+                        "3. Apply organic mulching (such as shredded palm fronds) around crops to reduce surface evaporation.";
             }
             return "للتعامل السليم مع التربة الرملية:\n" +
-                   "1. اعتمد الري بالتنقيط على دفعات خفيفة ومتقاربة لتقليل تسرب المياه إلى الأعماق.\n" +
-                   "2. أضف السماد العضوي المتحلل (الكمبوست) لرفع قدرة التربة على الاحتفاظ بالرطوبة.\n" +
-                   "3. غطِّ سطح التربة حول النباتات بسعف النخيل المفروم أو البقايا النباتية لتقليل التبخر.";
+                    "1. اعتمد الري بالتنقيط على دفعات خفيفة ومتقاربة لتقليل تسرب المياه إلى الأعماق.\n" +
+                    "2. أضف السماد العضوي المتحلل (الكمبوست) لرفع قدرة التربة على الاحتفاظ بالرطوبة.\n" +
+                    "3. غطِّ سطح التربة حول النباتات بسعف النخيل المفروم أو البقايا النباتية لتقليل التبخر.";
         }
 
-        // 4. Manual vs Recommendation vs Total Irrigation metrics
         if (norm.matches(".*(الري اليدوي|manual irrigation|irrigation manuelle).*")) {
             BigDecimal manualWater = sumBySource(records, false);
             long manualCount = countBySource(records, false);
-            if ("fr".equals(lang)) {
-                return String.format("L'irrigation manuelle enregistrée s'élève à %s L (%d opération(s)).", manualWater, manualCount);
-            }
-            if ("en".equals(lang)) {
-                return String.format("Recorded manual irrigation is %s L (%d operation(s)).", manualWater, manualCount);
-            }
+            if ("fr".equals(lang)) return String.format("L'irrigation manuelle enregistrée s'élève à %s L (%d opération(s)).", manualWater, manualCount);
+            if ("en".equals(lang)) return String.format("Recorded manual irrigation is %s L (%d operation(s)).", manualWater, manualCount);
             return String.format("إجمالي الري اليدوي المسجل حالياً هو %s لتر (عدد العمليات: %d).", manualWater, manualCount);
         }
 
         if (norm.matches(".*(الري بالتوصيات|ري التوصيات|recommendation irrigation|irrigation recommandee).*")) {
             BigDecimal recWater = sumBySource(records, true);
             long recCount = countBySource(records, true);
-            if ("fr".equals(lang)) {
-                return String.format("L'irrigation liée aux recommandations s'élève à %s L (%d opération(s)).", recWater, recCount);
-            }
-            if ("en".equals(lang)) {
-                return String.format("Recommendation-linked irrigation is %s L (%d operation(s)).", recWater, recCount);
-            }
+            if ("fr".equals(lang)) return String.format("L'irrigation liée aux recommandations s'élève à %s L (%d opération(s)).", recWater, recCount);
+            if ("en".equals(lang)) return String.format("Recommendation-linked irrigation is %s L (%d operation(s)).", recWater, recCount);
             return String.format("إجمالي الري المنفذ بناءً على التوصيات هو %s لتر (عدد العمليات: %d).", recWater, recCount);
         }
 
@@ -227,19 +204,11 @@ public class OllamaChatService {
             BigDecimal totalWater = sumWaterToBigDecimal(records);
             BigDecimal recWater = sumBySource(records, true);
             BigDecimal manualWater = sumBySource(records, false);
-            if ("fr".equals(lang)) {
-                return String.format("La consommation totale enregistrée est de %s L (%d opérations : %s L via recommandations et %s L en manuel).",
-                        totalWater, records.size(), recWater, manualWater);
-            }
-            if ("en".equals(lang)) {
-                return String.format("Total recorded water consumption is %s L (%d operations: %s L recommendation-linked and %s L manual).",
-                        totalWater, records.size(), recWater, manualWater);
-            }
-            return String.format("إجمالي استهلاك المياه المسجل هو %s لتر موزعة على %d عمليات (%s لتر عبر التوصيات و%s لتر ري يدوي).",
-                    totalWater, records.size(), recWater, manualWater);
+            if ("fr".equals(lang)) return String.format("La consommation totale enregistrée est de %s L (%d opérations : %s L via recommandations et %s L en manuel).", totalWater, records.size(), recWater, manualWater);
+            if ("en".equals(lang)) return String.format("Total recorded water consumption is %s L (%d operations: %s L recommendation-linked and %s L manual).", totalWater, records.size(), recWater, manualWater);
+            return String.format("إجمالي استهلاك المياه المسجل هو %s لتر موزعة على %d عمليات (%s لتر عبر التوصيات و%s لتر ري يدوي).", totalWater, records.size(), recWater, manualWater);
         }
 
-        // 5. Weather queries
         if (norm.matches(".*(الطقس|درجه الحراره|حاله الجو|weather|temperature|meteo|météo).*")) {
             String weatherCtx = extractWeatherContext(context);
             if (weatherCtx != null) {
@@ -247,32 +216,21 @@ public class OllamaChatService {
                 if ("en".equals(lang)) return "Current weather details: " + weatherCtx + ". Adjust irrigation accordingly (prefer early morning during warm weather).";
                 return "بيانات الطقس المتوفرة حالياً: " + weatherCtx + ". يُنصح بضبط مواعيد وكميات الري حسب الحرارة والرطوبة لتقليل التبخر.";
             }
-            if ("fr".equals(lang)) {
-                return "Consultez l'onglet Météo de l'application pour voir la température, l'humidité et le vent en temps réel pour votre région (comme Es-Smara), puis programmez l'arrosage tôt le matin lors des journées chaudes.";
-            }
-            if ("en".equals(lang)) {
-                return "Check the Weather tab in the app for real-time temperature, humidity, and wind speed in your region (such as Es-Smara), and schedule irrigation early in the morning on warm days.";
-            }
-            return "يمكنك متابعة درجة الحرارة ونسبة الرطوبة وسرعة الرياح اللحظية لمنطقتك (مثل السمارة) مباشرة من قسم «الطقس» في القائمة الجانبية، مع تفضيل الري الصباحي الباكر في الأيام المشمسة والحارة.";
+            if ("fr".equals(lang)) return "Consultez l'onglet Météo de l'application pour voir la température, l'humidité et le vent en temps réel pour votre région.";
+            if ("en".equals(lang)) return "Check the Weather tab in the app for real-time temperature, humidity, and wind speed in your region.";
+            return "يمكنك متابعة درجة الحرارة ونسبة الرطوبة وسرعة الرياح لمنطقتك من قسم «الطقس» في القائمة الجانبية.";
         }
 
         return null;
     }
 
+    /**
+     * Language is determined by: (1) explicit "lang" key in context, (2) Arabic script detection,
+     * (3) Latin-only text defaults to "en". French is never inferred from individual words to
+     * avoid misclassifying English agronomic terms like "irrigation".
+     */
     private String resolveLanguage(Map<String, Object> context, String message) {
-        if (message != null && message.matches(".*[\\u0600-\\u06FF].*")) {
-            return "ar";
-        }
-        if (message != null) {
-            String lower = message.toLowerCase(Locale.ROOT);
-            if (lower.matches(".*\\b(bonjour|salut|comment|pourquoi|quand|eau|sol|sableux|irrigation|arrosage|parcelle|recommandation|meteo|besoin|combien)\\b.*")
-                    || message.matches(".*[àâäéèêëîïôùûüç].*")) {
-                return "fr";
-            }
-            if (message.matches(".*[a-zA-Z]{2,}.*")) {
-                return "en";
-            }
-        }
+        // 1. Trust the UI lang signal first.
         if (context != null) {
             Object rawLang = context.get("lang") != null ? context.get("lang") : context.get("language");
             if (rawLang != null) {
@@ -282,95 +240,120 @@ public class OllamaChatService {
                 if (l.startsWith("ar")) return "ar";
             }
         }
+        // 2. Arabic script → Arabic.
+        if (message != null && message.matches(".*[\\u0600-\\u06FF].*")) {
+            return "ar";
+        }
+        // 3. Any Latin text → English (safe default; actual French messages carry lang=fr).
+        if (message != null && message.matches(".*[a-zA-Z]{2,}.*")) {
+            return "en";
+        }
         return "ar";
     }
 
     private String buildCompactSystemPrompt(
-            User user,
-            String lang,
-            List<Plot> plots,
-            List<IrrigationRecord> records,
-            List<Recommendation> recs,
-            Map<String, Object> context) {
+            User user, String lang,
+            List<Plot> plots, List<IrrigationRecord> records,
+            List<Recommendation> recs, Map<String, Object> context) {
 
         String accountName = (user != null && user.getFullName() != null && !user.getFullName().isBlank())
-                ? user.getFullName().trim() : "kantaoui";
+                ? user.getFullName().trim() : "Farmer";
 
-        BigDecimal totalArea = sumToBigDecimal(plots, "getAreaM2");
+        BigDecimal totalArea = plots.stream()
+                .map(Plot::getAreaM2)
+                .filter(Objects::nonNull)
+                .map(BigDecimal::valueOf)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+
         BigDecimal totalWater = sumWaterToBigDecimal(records);
         BigDecimal recWater = sumBySource(records, true);
         BigDecimal manualWater = sumBySource(records, false);
 
         String plotList = plots.stream()
-                .map(p -> p.getName() + " (" + p.getCrop() + ", " + p.getAreaM2() + "m2, " + p.getSoil() + ", " + p.getRegion() + ")")
+                .map(p -> p.getName() + " (" + p.getCrop() + ", " + p.getAreaM2() + "m2, " +
+                          p.getSoil() + ", " + p.getRegion() + ", stage=" + p.getGrowthStage() + ")")
                 .collect(Collectors.joining("; "));
 
         String langRule = switch (lang) {
             case "fr" -> "Réponds uniquement en français clair et naturel, en 3 phrases maximum, sans t'excuser.";
             case "en" -> "Reply only in clear, natural English, in 3 sentences maximum, without apologizing.";
-            default -> "أجب باللغة العربية الفصحى الواضحة والسليمة فقط في 3 جمل كحد أقصى، بدون اعتذار أو كلمات أجنبية أو رموز شرطة سفلية.";
+            default   -> "أجب باللغة العربية الفصحى الواضحة فقط في 3 جمل كحد أقصى، بدون اعتذار أو رموز شرطة سفلية.";
         };
 
         StringBuilder sb = new StringBuilder();
-        sb.append("You are Nabta Sahara's helpful agricultural assistant.\n");
+        sb.append("You are Nabta Sahara's agricultural assistant.\n");
         sb.append(langRule).append("\n");
-        sb.append("Farmer: ").append(accountName).append(" | Plots (").append(plots.size()).append("): ")
-          .append(plotList.isBlank() ? "none" : plotList).append(" | Total area: ").append(totalArea).append(" m2.\n");
-        sb.append("Water: total=").append(totalWater).append(" L, recommendation-linked=").append(recWater)
-          .append(" L, manual=").append(manualWater).append(" L | Saved recommendations: ").append(recs.size()).append(".\n");
+        sb.append("CRITICAL: Never invent numbers, plot names or water figures. Use only what appears below.\n");
+        sb.append("Farmer: ").append(accountName)
+          .append(" | Plots (").append(plots.size()).append("): ")
+          .append(plotList.isBlank() ? "none" : plotList)
+          .append(" | Total area: ").append(totalArea).append(" m2.\n");
+        sb.append("Water: total=").append(totalWater)
+          .append(" L, recommendation-linked=").append(recWater)
+          .append(" L, manual=").append(manualWater)
+          .append(" L | Saved recommendations: ").append(recs.size()).append(".\n");
 
         String weatherCtx = extractWeatherContext(context);
         if (weatherCtx != null) {
             sb.append("Weather: ").append(weatherCtx).append(".\n");
         }
+
         sb.append("Always give direct, practical farming advice grounded in the data above.");
         return sb.toString();
     }
 
-    private String sanitizeReply(String reply, String lang) {
-        String clean = reply.replaceAll("_+", " ").replaceAll("\\s{2,}", " ").trim();
-        if ("ar".equals(lang)) {
-            clean = clean.replaceAll("[a-zA-Z]{4,}", "").replaceAll("\\s{2,}", " ").trim();
-        }
+    /**
+     * Sanitises the model reply without deleting technical/crop words.
+     * Only removes obvious junk: Chinese/Korean/Japanese characters,
+     * excessive whitespace, and markdown bold markers.
+     */
+    private String sanitizeReply(String reply, String lang, List<Plot> plots) {
+        String clean = reply
+                .replaceAll("\\*\\*", "")
+                .replaceAll("[\\u4e00-\\u9fff\\u3040-\\u30ff\\uac00-\ud7af]+", "")
+                .replaceAll("_+", " ")
+                .replaceAll("\\s{2,}", " ")
+                .trim();
+
         return clean;
     }
 
     private String extractWeatherContext(Map<String, Object> context) {
         if (context == null || context.isEmpty()) return null;
+
+        // Check for the structured weather object the frontend now sends.
         Object w = context.get("weather");
-        if (w != null && !w.toString().isBlank()) return w.toString().trim();
-        StringBuilder sb = new StringBuilder();
-        for (Map.Entry<String, Object> e : context.entrySet()) {
-            String k = String.valueOf(e.getKey()).toLowerCase(Locale.ROOT);
-            if (k.contains("temp") || k.contains("weather") || k.contains("wind") || k.contains("humid") || k.contains("rain") || k.contains("city")) {
-                if (e.getValue() != null && !e.getValue().toString().isBlank()) {
-                    if (sb.length() > 0) sb.append(", ");
-                    sb.append(e.getKey()).append(": ").append(e.getValue());
-                }
-            }
+        if (w instanceof Map<?, ?> wMap && !wMap.isEmpty()) {
+            StringBuilder sb = new StringBuilder();
+            if (wMap.get("temperatureC") != null) sb.append("temp=").append(wMap.get("temperatureC")).append("°C");
+            if (wMap.get("humidityPercent") != null) sb.append(", humidity=").append(wMap.get("humidityPercent")).append("%");
+            if (wMap.get("windSpeedKmh") != null) sb.append(", wind=").append(wMap.get("windSpeedKmh")).append("km/h");
+            if (wMap.get("rainProbability") != null) sb.append(", rain=").append(wMap.get("rainProbability")).append("%");
+            if (wMap.get("alertType") != null && !"NORMAL".equals(wMap.get("alertType"))) sb.append(", alert=").append(wMap.get("alertType"));
+            if (wMap.get("cityId") != null) sb.append(", city=").append(wMap.get("cityId"));
+            return sb.length() > 0 ? sb.toString() : null;
         }
-        return sb.length() > 0 ? sb.toString() : null;
+
+        return null;
     }
 
     private String buildSmartFallback(
-            String message,
-            String lang,
-            User user,
-            List<Plot> plots,
-            List<IrrigationRecord> records,
+            String message, String lang, User user,
+            List<Plot> plots, List<IrrigationRecord> records,
             List<Recommendation> recs) {
 
         String norm = normalizeArabic(message);
         BigDecimal totalWater = sumWaterToBigDecimal(records);
 
-        if (norm.matches(".*(عدد الاراضي|كم ارض|اراضي مسجلة|plots|parcelles).*")) {
+        // Match on plot-related questions.
+        if (norm.matches(".*(عدد|كم|اراض|مسجل|plots|parcelles).*")) {
             String names = plots.stream().map(Plot::getName).filter(Objects::nonNull).collect(Collectors.joining("، "));
             if ("fr".equals(lang)) return "Vous avez " + plots.size() + " parcelle(s) : " + names + ".";
             if ("en".equals(lang)) return "You have " + plots.size() + " registered plot(s): " + names + ".";
             return "لديك " + plots.size() + " أراضٍ مسجلة: " + names + ".";
         }
 
-        if (norm.matches(".*(ملخص|احصائيات|استهلاك|كمية المياه|summary|stats|water).*")) {
+        if (norm.matches(".*(ملخص|احصائيات|استهلاك|مياه|summary|stats|water|consommation).*")) {
             if ("fr".equals(lang)) return String.format("Résumé : %d parcelle(s), %d irrigation(s) (%s L total), %d recommandation(s).", plots.size(), records.size(), totalWater, recs.size());
             if ("en".equals(lang)) return String.format("Summary: %d plot(s), %d irrigation(s) (%s L total), %d recommendation(s).", plots.size(), records.size(), totalWater, recs.size());
             return String.format("ملخص بياناتك: %d أراضٍ مسجلة، و%d سجلات ري بإجمالي %s لتر، و%d توصيات.", plots.size(), records.size(), totalWater, recs.size());
@@ -400,9 +383,7 @@ public class OllamaChatService {
             if (ir == null) continue;
             String src = Objects.toString(ir.getSource(), "").toUpperCase(Locale.ROOT);
             boolean isRec = src.contains("REC") || src.contains("AI") || src.contains("AUTO");
-            if (isRec == recommendationLinked) {
-                count++;
-            }
+            if (isRec == recommendationLinked) count++;
         }
         return count;
     }
@@ -410,12 +391,8 @@ public class OllamaChatService {
     private String buildWelcomeMessage(String lang, User user) {
         String nameSuffix = (user != null && user.getFullName() != null && !user.getFullName().isBlank())
                 ? " (" + user.getFullName().trim() + ")" : "";
-        if ("fr".equals(lang)) {
-            return "Je suis l'assistant agricole de Nabta Sahara" + nameSuffix + ". Posez-moi vos questions sur vos parcelles, l'irrigation, la météo ou les recommandations.";
-        }
-        if ("en".equals(lang)) {
-            return "I am the Nabta Sahara agricultural assistant" + nameSuffix + ". Ask me about your plots, irrigation, weather, or recommendations.";
-        }
+        if ("fr".equals(lang)) return "Je suis l'assistant agricole de Nabta Sahara" + nameSuffix + ". Posez-moi vos questions sur vos parcelles, l'irrigation, la météo ou les recommandations.";
+        if ("en".equals(lang)) return "I am the Nabta Sahara agricultural assistant" + nameSuffix + ". Ask me about your plots, irrigation, weather, or recommendations.";
         return "أنا مساعد نبتة الصحراء" + nameSuffix + "؛ يمكنك سؤالي عن أراضيك أو الري أو الطقس أو التوصيات.";
     }
 
@@ -426,21 +403,6 @@ public class OllamaChatService {
                 .replace('أ', 'ا').replace('إ', 'ا').replace('آ', 'ا')
                 .replace('ة', 'ه').replace('ى', 'ي');
         return s.replaceAll("[\\p{Mn}]", "").trim();
-    }
-
-    private BigDecimal sumToBigDecimal(List<Plot> items, String getterName) {
-        if (items == null || items.isEmpty()) return BigDecimal.ZERO;
-        BigDecimal sum = BigDecimal.ZERO;
-        for (Plot item : items) {
-            if (item == null) continue;
-            try {
-                Method m = item.getClass().getMethod(getterName);
-                Object val = m.invoke(item);
-                sum = sum.add(toBigDecimal(val));
-            } catch (Exception ignored) {
-            }
-        }
-        return sum;
     }
 
     private BigDecimal sumWaterToBigDecimal(List<IrrigationRecord> items) {
