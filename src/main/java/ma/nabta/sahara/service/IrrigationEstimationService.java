@@ -87,7 +87,7 @@ public class IrrigationEstimationService {
                 roundedBaseMm,
                 efficiency,
                 recommendation,
-                "IRRIGATION_PAGE.RESULT.DEMO_DISCLAIMER");
+                "IRRIGATION_PAGE.RESULT.DISCLAIMER");
     }
 
     /**
