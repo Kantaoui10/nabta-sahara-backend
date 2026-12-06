@@ -62,6 +62,14 @@ public class OllamaChatService {
                 .build();
     }
 
+    /** Optional "scope" list sent by the UI: when present, only the listed data sources are used. */
+    private static boolean scopeAllows(Map<String, Object> context, String source) {
+        if (context == null || !(context.get("scope") instanceof java.util.Collection<?> scope)) {
+            return true;
+        }
+        return scope.contains(source);
+    }
+
     public ChatResponse ask(String message, Map<String, Object> context, Long userId) {
         String cleanMessage = (message == null) ? "" : message.trim();
         String lang = resolveLanguage(context, cleanMessage);
@@ -70,15 +78,15 @@ public class OllamaChatService {
                 ? userRepository.findById(userId)
                 : Optional.empty();
 
-        List<Plot> userPlots = (userId != null)
+        List<Plot> userPlots = (userId != null && scopeAllows(context, "plots"))
                 ? plotRepository.findByUser_Id(userId)
                 : Collections.emptyList();
 
-        List<IrrigationRecord> userRecords = (userId != null)
+        List<IrrigationRecord> userRecords = (userId != null && scopeAllows(context, "irrigation"))
                 ? irrigationRecordRepository.findByPlot_User_IdOrderByIrrigationDateDesc(userId)
                 : Collections.emptyList();
 
-        List<Recommendation> userRecs = (userId != null)
+        List<Recommendation> userRecs = (userId != null && scopeAllows(context, "recommendations"))
                 ? recommendationRepository.findByPlot_User_IdOrderByCreatedAtDesc(userId)
                 : Collections.emptyList();
 

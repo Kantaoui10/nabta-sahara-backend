@@ -5,6 +5,8 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 
+import java.time.LocalDate;
+
 public record PlotRequest(
 
                 @NotBlank(message = "Plot name is required") @Size(max = 150, message = "Plot name must not exceed 150 characters") String name,
@@ -21,7 +23,16 @@ public record PlotRequest(
 
                 @NotBlank(message = "Irrigation type is required") @Size(max = 50) String irrigation,
 
-                @NotBlank(message = "Growth stage is required") @Size(max = 80) String growthStage
+                @NotBlank(message = "Growth stage is required") @Size(max = 80) String growthStage,
+
+                // Optional fields (older clients may omit them)
+                LocalDate plantingDate,
+
+                @Size(max = 30) String waterSource,
+
+                @Positive(message = "Flow rate must be greater than zero") Double flowRateLph,
+
+                @Size(max = 20000) String boundary
 
 ) {
 }

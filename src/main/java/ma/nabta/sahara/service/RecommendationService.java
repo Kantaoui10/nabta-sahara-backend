@@ -49,13 +49,16 @@ public class RecommendationService {
 
     private final RecommendationRepository recommendationRepository;
     private final PlotRepository plotRepository;
+    private final NotificationService notificationService;
 
     public RecommendationService(
             RecommendationRepository recommendationRepository,
-            PlotRepository plotRepository) {
+            PlotRepository plotRepository,
+            NotificationService notificationService) {
 
         this.recommendationRepository = recommendationRepository;
         this.plotRepository = plotRepository;
+        this.notificationService = notificationService;
     }
 
     /**
@@ -147,6 +150,14 @@ public class RecommendationService {
         recommendation.setEvaporationMm(request.evaporationMm());
 
         Recommendation saved = recommendationRepository.save(recommendation);
+
+        if (isNew) {
+            // One in-app notification per brand-new recommendation (the dedup key prevents repeats).
+            notificationService.notifyUser(
+                    userId, "RECOMMENDATION", request.priority(),
+                    request.titleKey(), request.descriptionKey(),
+                    plot.getName(), null, saved.getId());
+        }
 
         return toResponse(saved);
     }

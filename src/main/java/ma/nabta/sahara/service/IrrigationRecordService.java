@@ -11,7 +11,6 @@ import ma.nabta.sahara.enums.IrrigationRecordSource;
 
 import ma.nabta.sahara.exception.ResourceNotFoundException;
 
-import ma.nabta.sahara.repository.PlotRepository;
 import ma.nabta.sahara.repository.IrrigationRecordRepository;
 import ma.nabta.sahara.repository.RecommendationRepository;
 
@@ -32,23 +31,31 @@ import java.util.Objects;
 public class IrrigationRecordService {
 
     private final IrrigationRecordRepository irrigationRecordRepository;
-    private final PlotRepository plotRepository;
     private final RecommendationRepository recommendationRepository;
+    private final NotificationService notificationService;
+    private final WaterQuotaService waterQuotaService;
+    private final AccessService access;
 
     public IrrigationRecordService(
             IrrigationRecordRepository irrigationRecordRepository,
-            PlotRepository plotRepository,
-            RecommendationRepository recommendationRepository) {
+            RecommendationRepository recommendationRepository,
+            NotificationService notificationService,
+            WaterQuotaService waterQuotaService,
+            AccessService access) {
         this.irrigationRecordRepository = irrigationRecordRepository;
-        this.plotRepository = plotRepository;
         this.recommendationRepository = recommendationRepository;
+        this.notificationService = notificationService;
+        this.waterQuotaService = waterQuotaService;
+        this.access = access;
     }
 
     @Transactional(readOnly = true)
     public List<IrrigationRecordResponse> getAllRecords(Long userId) {
         requireUser(userId);
+        List<Long> plotIds = access.viewablePlotIds(userId);
+        if (plotIds.isEmpty()) return List.of();
         return irrigationRecordRepository
-                .findByPlot_User_IdOrderByIrrigationDateDesc(userId)
+                .findByPlot_IdInOrderByIrrigationDateDesc(plotIds)
                 .stream()
                 .map(this::mapToResponse)
                 .toList();
@@ -56,12 +63,13 @@ public class IrrigationRecordService {
 
     @Transactional(readOnly = true)
     public IrrigationRecordResponse getRecordById(Long id, Long userId) {
-        return mapToResponse(findOwnedRecordOrThrow(id, userId));
+        return mapToResponse(findViewableRecordOrThrow(id, userId));
     }
 
     @Transactional(readOnly = true)
     public List<IrrigationRecordResponse> getRecordsByPlotId(Long plotId, Long userId) {
-        Plot plot = findOwnedPlotOrThrow(plotId, userId);
+        requireUser(userId);
+        Plot plot = access.requireView(plotId, userId);
         return irrigationRecordRepository
                 .findByPlot_IdOrderByIrrigationDateDesc(plot.getId())
                 .stream()
@@ -70,7 +78,8 @@ public class IrrigationRecordService {
     }
 
     public IrrigationRecordResponse createRecord(IrrigationRecordRequest request, Long userId) {
-        Plot plot = findOwnedPlotOrThrow(request.plotId(), userId);
+        requireUser(userId);
+        Plot plot = access.requireLogIrrigation(request.plotId(), userId);
 
         String linkedRecommendationId = resolveRecommendationLink(request, plot, userId);
 
@@ -85,6 +94,16 @@ public class IrrigationRecordService {
         record.setNotes(request.notes());
 
         IrrigationRecord savedRecord = irrigationRecordRepository.save(record);
+
+        notificationService.notifyUser(
+                userId, "IRRIGATION", "LOW",
+                "NOTIFICATIONS.IRRIGATION_DONE", null,
+                plot.getName(),
+                request.waterAmountLiters() == null ? null : request.waterAmountLiters().doubleValue(),
+                savedRecord.getId());
+
+        waterQuotaService.checkAfterRecord(userId, plot.getWaterSource());
+
         return mapToResponse(savedRecord);
     }
 
@@ -135,11 +154,14 @@ public class IrrigationRecordService {
         return new ResponseStatusException(HttpStatus.BAD_REQUEST, message);
     }
 
-    private Plot findOwnedPlotOrThrow(Long plotId, Long userId) {
+    private IrrigationRecord findViewableRecordOrThrow(Long id, Long userId) {
         requireUser(userId);
-        return plotRepository.findByIdAndUser_Id(plotId, userId)
-                .orElseThrow(() -> new ResourceNotFoundException(
-                        "Plot not found with ID: " + plotId));
+        IrrigationRecord r = irrigationRecordRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Irrigation record not found with ID: " + id));
+        if (access.findViewable(r.getPlot().getId(), userId).isEmpty()) {
+            throw new ResourceNotFoundException("Irrigation record not found with ID: " + id);
+        }
+        return r;
     }
 
     private IrrigationRecord findOwnedRecordOrThrow(Long id, Long userId) {

@@ -7,6 +7,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -16,6 +17,8 @@ public interface IrrigationRecordRepository
     List<IrrigationRecord> findByPlot_IdOrderByIrrigationDateDesc(Long plotId);
 
     List<IrrigationRecord> findAllByOrderByIrrigationDateDesc();
+
+    List<IrrigationRecord> findByPlot_IdInOrderByIrrigationDateDesc(java.util.Collection<Long> plotIds);
 
     List<IrrigationRecord> findByPlot_User_IdOrderByIrrigationDateDesc(Long userId);
 
@@ -57,4 +60,17 @@ public interface IrrigationRecordRepository
     Optional<IrrigationRecord> findTopByOrderByIrrigationDateDesc();
 
     Optional<IrrigationRecord> findTopByPlot_User_IdOrderByIrrigationDateDesc(Long userId);
+
+    @Query("""
+                SELECT COALESCE(SUM(r.waterAmountLiters), 0)
+                FROM IrrigationRecord r
+                WHERE r.plot.user.id = :userId
+                  AND r.plot.waterSource = :source
+                  AND r.irrigationDate >= :from
+                  AND r.irrigationDate < :to
+            """)
+    BigDecimal sumWaterByUserSourceBetween(@Param("userId") Long userId,
+                                           @Param("source") String source,
+                                           @Param("from") Instant from,
+                                           @Param("to") Instant to);
 }

@@ -4,6 +4,7 @@ import ma.nabta.sahara.dto.auth.AuthResponse;
 import ma.nabta.sahara.dto.auth.LoginRequest;
 import ma.nabta.sahara.dto.auth.RegisterRequest;
 import ma.nabta.sahara.dto.auth.ResetPasswordRequest;
+import ma.nabta.sahara.dto.auth.SessionInfoResponse;
 import ma.nabta.sahara.dto.auth.UpdateProfileRequest;
 import ma.nabta.sahara.entity.AuthSession;
 import ma.nabta.sahara.entity.PasswordResetToken;
@@ -128,6 +129,31 @@ public class AuthService {
         if (token != null) {
             authSessionRepository.deleteByTokenHash(sha256Hex(token));
         }
+    }
+
+    /** Active (non-expired) sessions of the authenticated user; the caller's own session is flagged. */
+    @Transactional(readOnly = true)
+    public List<SessionInfoResponse> listSessions(String authHeader, Long headerUserId) {
+        Long userId = resolveAuthenticatedUserId(authHeader, headerUserId);
+        String currentHash = sha256Hex(extractBearerToken(authHeader));
+        return authSessionRepository
+            .findByUserIdAndExpiresAtAfterOrderByCreatedAtDesc(userId, Instant.now())
+            .stream()
+            .map(s -> new SessionInfoResponse(s.getId(), s.getCreatedAt(), s.getExpiresAt(),
+                s.getTokenHash().equals(currentHash)))
+            .toList();
+    }
+
+    /** Revokes one session that belongs to the authenticated user. */
+    public void revokeSession(String authHeader, Long headerUserId, Long sessionId) {
+        Long userId = resolveAuthenticatedUserId(authHeader, headerUserId);
+        authSessionRepository.deleteByIdAndUserId(sessionId, userId);
+    }
+
+    /** Revokes every session of the authenticated user except the one making the request. */
+    public int revokeOtherSessions(String authHeader, Long headerUserId) {
+        Long userId = resolveAuthenticatedUserId(authHeader, headerUserId);
+        return authSessionRepository.deleteOthersByUserId(userId, sha256Hex(extractBearerToken(authHeader)));
     }
 
     /**

@@ -6,6 +6,7 @@ import jakarta.validation.Valid;
 import ma.nabta.sahara.dto.auth.AuthResponse;
 import ma.nabta.sahara.dto.auth.LoginRequest;
 import ma.nabta.sahara.dto.auth.RegisterRequest;
+import ma.nabta.sahara.dto.auth.SessionInfoResponse;
 import ma.nabta.sahara.dto.auth.UpdateProfileRequest;
 import ma.nabta.sahara.service.AuthService;
 import org.springframework.http.HttpStatus;
@@ -38,6 +39,30 @@ public class AuthController {
             @RequestHeader(value = "X-User-Id", required = false) Long headerUserId,
             @Valid @RequestBody UpdateProfileRequest request) {
         return ResponseEntity.ok(authService.updateProfile(authHeader, headerUserId, request));
+    }
+
+    @GetMapping("/sessions")
+    public ResponseEntity<java.util.List<SessionInfoResponse>> sessions(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @RequestHeader(value = "X-User-Id", required = false) Long headerUserId) {
+        return ResponseEntity.ok(authService.listSessions(authHeader, headerUserId));
+    }
+
+    @DeleteMapping("/sessions/{id}")
+    public ResponseEntity<Void> revokeSession(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @RequestHeader(value = "X-User-Id", required = false) Long headerUserId,
+            @PathVariable Long id) {
+        authService.revokeSession(authHeader, headerUserId, id);
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/sessions/revoke-others")
+    public ResponseEntity<Void> revokeOtherSessions(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @RequestHeader(value = "X-User-Id", required = false) Long headerUserId) {
+        authService.revokeOtherSessions(authHeader, headerUserId);
+        return ResponseEntity.noContent().build();
     }
 
     @PostMapping("/logout")

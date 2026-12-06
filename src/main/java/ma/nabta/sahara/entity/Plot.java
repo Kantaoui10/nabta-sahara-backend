@@ -2,6 +2,8 @@ package ma.nabta.sahara.entity;
 
 import jakarta.persistence.*;
 
+import java.time.LocalDate;
+
 @Entity
 @Table(name = "plots")
 public class Plot {
@@ -33,6 +35,22 @@ public class Plot {
 
     @Column(name = "growth_stage", nullable = false, length = 80)
     private String growthStage = "UNSPECIFIED";
+
+    /** Optional: lets the app derive the growth stage and plan irrigation. Nullable for existing rows. */
+    @Column(name = "planting_date")
+    private LocalDate plantingDate;
+
+    /** WELL | NETWORK | DAM | OTHER (free text kept short); null when unknown. */
+    @Column(name = "water_source", length = 30)
+    private String waterSource;
+
+    /** Total delivery rate of the plot's irrigation system in litres per hour; null when unknown. */
+    /** Optional: field boundary drawn on the map, as a JSON array of [lat, lng] pairs. */
+    @Column(name = "boundary", columnDefinition = "TEXT")
+    private String boundary;
+
+    @Column(name = "flow_rate_lph")
+    private Double flowRateLph;
 
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "user_id")
@@ -112,6 +130,39 @@ public class Plot {
     public void setGrowthStage(String growthStage) {
         this.growthStage = growthStage;
     }
+
+    public LocalDate getPlantingDate() {
+        return plantingDate;
+    }
+
+    public void setPlantingDate(LocalDate plantingDate) {
+        this.plantingDate = plantingDate;
+    }
+
+    public String getWaterSource() {
+        return waterSource;
+    }
+
+    public void setWaterSource(String waterSource) {
+        this.waterSource = waterSource;
+    }
+
+    public String getBoundary() {
+        return boundary;
+    }
+
+    public void setBoundary(String boundary) {
+        this.boundary = boundary;
+    }
+
+    public Double getFlowRateLph() {
+        return flowRateLph;
+    }
+
+    public void setFlowRateLph(Double flowRateLph) {
+        this.flowRateLph = flowRateLph;
+    }
+
     public User getUser() {
         return user;
     }
